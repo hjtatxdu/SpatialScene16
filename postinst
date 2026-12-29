@@ -1,0 +1,9 @@
+#!/bin/sh
+# postinst: create the writable assets/prefs directory for the App (mobile).
+# /var/jb/Library/Application Support is root:wheel 0755, so the App cannot
+# create this directory itself; without it every layer write fails.
+set +e
+ASSETS="/var/jb/Library/Application Support/SpatialScene16"
+mkdir -p "$ASSETS"
+chmod 777 "$ASSETS"
+exit 0

@@ -1,0 +1,35 @@
+name: Build SpatialScene16 deb
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      THEOS: /home/runner/theos
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Theos (toolchain + SDK)
+        env:
+          CI: true
+        run: |
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          ls -1 "$THEOS/sdks"
+
+      - name: Build rootless deb
+        run: |
+          make clean package FINALPACKAGE=1 DEBUG=0 THEOS_PACKAGE_SCHEME=rootless TARGET=iphone:clang:latest:15.0
+          ls -la packages/
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpatialScene16-deb
+          path: packages/*.deb
+          if-no-files-found: error

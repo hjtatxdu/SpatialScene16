@@ -1,0 +1,24 @@
+#!/bin/sh
+# prerm: restore the original SpringBoard lock wallpaper bitmaps if a build
+# ever replaced them. SpatialScene16 normally renders at runtime without
+# touching system wallpaper files; this is a safety net on uninstall.
+set +e
+ASSETS="/var/jb/Library/Application Support/SpatialScene16"
+BACKUP="$ASSETS/wallpaper-backup"
+SPRINGBOARD="/var/mobile/Library/SpringBoard"
+
+case "$1" in
+  remove|purge|deconfigure)
+    if [ -f "$BACKUP/restore-on-uninstall.flag" ]; then
+      for f in LockBackground.cpbitmap LockBackgrounddark.cpbitmap \
+               OriginalLockBackground.cpbitmap OriginalLockBackgrounddark.cpbitmap; do
+        if [ -f "$BACKUP/$f" ]; then
+          cp -p "$BACKUP/$f" "$SPRINGBOARD/$f"
+          chown mobile:mobile "$SPRINGBOARD/$f"
+          chmod 600 "$SPRINGBOARD/$f"
+        fi
+      done
+    fi
+    ;;
+esac
+exit 0
