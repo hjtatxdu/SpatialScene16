@@ -184,7 +184,8 @@ static void SS16InstallOverlay(UIView *host,
                                UIView * __strong *hostRef,
                                UIView * __strong *hiddenRef) {
     if (!host) return;
-    if (*viewRef && (*viewRef).superview != host) {
+    SS16SceneTarget expectedScene = homeMode ? SS16SceneTargetHome : SS16SceneTargetLock;
+    if (*viewRef && ((*viewRef).superview != host || (*viewRef).sceneTarget != expectedScene)) {
         SS16RemoveOverlay(viewRef, hostRef, hiddenRef);
     }
     if (*viewRef) {
@@ -225,7 +226,7 @@ static void SS16InstallOverlay(UIView *host,
 
 static void SS16SyncHomeOverlay(NSArray<UIWindow *> *windows) {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    if (!prefs.enabled || !prefs.applyToHomeScreen || ![prefs hasValidLayers]) {
+    if (!prefs.enabled || ![prefs hasValidLayersForScene:SS16SceneTargetHome]) {
         SS16RemoveOverlay(&gSS16HomeView, &gSS16HomeHostView, &gSS16HiddenHomeWallpaper);
         return;
     }
@@ -236,7 +237,7 @@ static void SS16SyncHomeOverlay(NSArray<UIWindow *> *windows) {
 
 static void SS16SyncLockOverlay(UIViewController *controller, NSArray<UIWindow *> *windows) {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    if (!prefs.enabled || !prefs.applyToLockScreen || ![prefs hasValidLayers]) {
+    if (!prefs.enabled || ![prefs hasValidLayersForScene:SS16SceneTargetLock]) {
         SS16CleanupLock();
         return;
     }
@@ -497,6 +498,9 @@ static void SS16PrefsCallback(CFNotificationCenterRef center,
     dispatch_async(dispatch_get_main_queue(), ^{
         [SS16Preferences.sharedInstance reload];
         [[NSNotificationCenter defaultCenter] postNotificationName:SS16PrefsChangedNotification object:nil];
+        // A committed draft may replace the image files of an existing overlay.
+        [gSS16LockView reloadLayers];
+        [gSS16HomeView reloadLayers];
         SS16ScanAndInstall();
     });
 }

@@ -68,6 +68,7 @@ static CGFloat SS16ApplyDeadZone(CGFloat value, CGFloat dead) {
 @property (nonatomic, assign) CFAbsoluteTime lastMotionLogTime;
 @property (nonatomic, assign) CGPoint hostBaseCenter;
 @property (nonatomic, assign) CGAffineTransform hostBaseTransform;
+@property (nonatomic, assign) BOOL sceneTargetExplicit;
 @property (nonatomic, assign) BOOL hostBaselineCaptured;
 @property (nonatomic, copy) NSString *hostChainBase;
 @property (nonatomic, copy) NSString *lastHostChainSig;
@@ -168,6 +169,18 @@ static CGFloat SS16ApplyDeadZone(CGFloat value, CGFloat dead) {
     [self ss16_layoutLayers];
 }
 
+- (void)setHomeScreenMode:(BOOL)homeScreenMode {
+    _homeScreenMode = homeScreenMode;
+    if (!self.sceneTargetExplicit) {
+        _sceneTarget = homeScreenMode ? SS16SceneTargetHome : SS16SceneTargetLock;
+    }
+}
+
+- (void)setSceneTarget:(SS16SceneTarget)sceneTarget {
+    _sceneTarget = sceneTarget;
+    self.sceneTargetExplicit = YES;
+}
+
 - (void)dealloc {
     [self stopMotion];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -227,9 +240,10 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
 
 - (void)reloadLayers {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    UIImage *far = [UIImage imageWithContentsOfFile:[prefs layerPathForIndex:0]];
-    UIImage *mid = [UIImage imageWithContentsOfFile:[prefs layerPathForIndex:1]];
-    UIImage *near = [UIImage imageWithContentsOfFile:[prefs layerPathForIndex:2]];
+    BOOL draft = self.useDraftLayers && [prefs hasDraftLayersForScene:self.sceneTarget];
+    UIImage *far = [UIImage imageWithContentsOfFile:[prefs layerPathForIndex:0 scene:self.sceneTarget draft:draft]];
+    UIImage *mid = [UIImage imageWithContentsOfFile:[prefs layerPathForIndex:1 scene:self.sceneTarget draft:draft]];
+    UIImage *near = [UIImage imageWithContentsOfFile:[prefs layerPathForIndex:2 scene:self.sceneTarget draft:draft]];
 
     self.bleedLayer.contents = far ? (id)far.CGImage : nil;
     self.farLayer.contents = far ? (id)far.CGImage : nil;
@@ -238,6 +252,12 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
     self.midLayer.hidden = (mid == nil);
     self.nearLayer.hidden = (near == nil);
     [self ss16_layoutLayers];
+}
+
+- (BOOL)ss16_hasRenderableLayers {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    if (self.useDraftLayers && [prefs hasDraftLayersForScene:self.sceneTarget]) return YES;
+    return [prefs hasValidLayersForScene:self.sceneTarget];
 }
 
 - (void)ss16_dumpState {
@@ -287,7 +307,7 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
 
 - (void)startMotion {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    if (!prefs.enabled || ![prefs hasValidLayers]) {
+    if ((!prefs.enabled && !self.previewMode) || ![self ss16_hasRenderableLayers]) {
         [self stopMotion];
         return;
     }
@@ -425,7 +445,7 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
 
 - (void)ss16_tick {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    if (!prefs.enabled || ![prefs hasValidLayers]) {
+    if ((!prefs.enabled && !self.previewMode) || ![self ss16_hasRenderableLayers]) {
         [self stopMotion];
         return;
     }

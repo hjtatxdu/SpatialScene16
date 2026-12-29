@@ -1,8 +1,13 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
-extern NSString *const SS16PrefsPath;
+typedef NS_ENUM(NSInteger, SS16SceneTarget) {
+    SS16SceneTargetLock = 0,
+    SS16SceneTargetHome = 1
+};
+
 extern NSString *const SS16AssetsDir;
+extern NSString *const SS16PrefsPath;
 extern NSString *const SS16PrefsChangedDarwinNotification;
 extern NSString *const SS16PrefsChangedNotification;
 extern NSString *const SS16RestoreDarwinNotification;
@@ -12,7 +17,10 @@ extern NSString *const SS16WallpaperBackupDir;
 
 + (instancetype)sharedInstance;
 - (void)reload;
+/// Persist settings and notify SpringBoard to apply them immediately.
 - (void)save;
+/// Persist settings without touching the live wallpaper (used for UI state).
+- (void)saveWithoutApplying;
 
 @property (nonatomic, assign) BOOL enabled;
 @property (nonatomic, assign) BOOL applyToLockScreen;   // show parallax on the lock screen
@@ -24,10 +32,33 @@ extern NSString *const SS16WallpaperBackupDir;
 @property (nonatomic, assign) CGFloat smoothing;        // low-pass factor, 0.05..1.0
 @property (nonatomic, assign) CGFloat alignTiltDeg;     // sensor tilt (deg from horizontal) where near/far coincide
 @property (nonatomic, assign) BOOL pauseWhenScreenOff;
-@property (nonatomic, assign) NSInteger layerMode;      // 0 = none, 1 = 2-layer, 2 = 3-layer
+@property (nonatomic, assign) NSInteger layerMode;      // legacy accessor for lock scene
+@property (nonatomic, assign) SS16SceneTarget activeEditScene;
 
-- (NSString *)layerPathForIndex:(NSInteger)index; // 0 = far, 1 = mid, 2 = near
-- (BOOL)hasValidLayers;
++ (NSString *)sceneDisplayName:(SS16SceneTarget)scene;
+
+/// Lock and Home screens keep completely separate layer sets, each with a
+/// staged draft directory. Generated images go to the draft first; only
+/// "立即应用" commits them into the active directory.
+- (NSString *)assetsDirForScene:(SS16SceneTarget)scene draft:(BOOL)draft;
+- (NSString *)layerPathForIndex:(NSInteger)index scene:(SS16SceneTarget)scene draft:(BOOL)draft;
+- (NSString *)layerPathForIndex:(NSInteger)index scene:(SS16SceneTarget)scene;
+- (NSString *)layerPathForIndex:(NSInteger)index; // legacy, lock applied layer
+- (BOOL)hasValidLayersForScene:(SS16SceneTarget)scene;
+- (BOOL)hasForegroundForScene:(SS16SceneTarget)scene;     // near layer present (NO = background-only)
+- (BOOL)hasDraftForegroundForScene:(SS16SceneTarget)scene;
+- (BOOL)hasDraftLayersForScene:(SS16SceneTarget)scene;
+- (BOOL)hasAnyDraftLayers;
+- (BOOL)hasValidLayers; // legacy, lock applied layer
+- (NSInteger)layerModeForScene:(SS16SceneTarget)scene;
+- (void)setLayerMode:(NSInteger)mode forScene:(SS16SceneTarget)scene;
+
+/// Copy staged drafts of a scene into its active directory and enable it.
+- (void)commitDraftForScene:(SS16SceneTarget)scene;
+/// Commit all staged drafts (used by the App's "立即应用" button).
+- (void)commitAllDrafts;
+/// Throw away staged drafts without touching the active wallpaper.
+- (void)discardDrafts;
 
 /// Capture the original SpringBoard lock wallpaper bitmaps once, before the
 /// tweak is ever applied, so uninstalling can restore them byte-for-byte.

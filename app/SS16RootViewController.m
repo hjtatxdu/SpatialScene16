@@ -31,8 +31,9 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 @property (nonatomic, strong) UIView *statusDot;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UISwitch *enableSwitch;
-@property (nonatomic, strong) UISwitch *lockSwitch;
-@property (nonatomic, strong) UISwitch *homeSwitch;
+@property (nonatomic, strong) UISegmentedControl *sceneSegment;
+@property (nonatomic, strong) UILabel *previewSubtitle;
+@property (nonatomic, strong) UIButton *applyButton;
 @property (nonatomic, strong) SS16ParallaxView *previewView;
 @property (nonatomic, strong) SS16ParallaxView *fullscreenPreviewView;
 @property (nonatomic, strong) UIImage *sourceImage;
@@ -61,95 +62,100 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     CGFloat y = 12.0;
 
     // Status + master switch
-    CGFloat statusH = 68.0;
+    CGFloat statusH = 86.0;
     UIView *statusCard = [self ss16_cardWithTitle:nil height:statusH content:^(UIView *card, CGFloat top) {
-        weakSelf.statusDot = [[UIView alloc] initWithFrame:CGRectMake(18, 29, 10, 10)];
+        weakSelf.statusDot = [[UIView alloc] initWithFrame:CGRectMake(18, 34, 10, 10)];
         weakSelf.statusDot.layer.cornerRadius = 5;
         weakSelf.statusDot.backgroundColor = [UIColor systemOrangeColor];
         [card addSubview:weakSelf.statusDot];
 
         weakSelf.statusLabel = [weakSelf ss16_hintLabel:@"尚未生成分层壁纸"];
-        weakSelf.statusLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-        weakSelf.statusLabel.numberOfLines = 2;
-        weakSelf.statusLabel.frame = CGRectMake(36, 14, CGRectGetWidth(card.bounds) - 118, 40);
+        weakSelf.statusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        weakSelf.statusLabel.numberOfLines = 3;
+        weakSelf.statusLabel.frame = CGRectMake(36, 14, CGRectGetWidth(card.bounds) - 118, 58);
         weakSelf.statusLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:weakSelf.statusLabel];
 
-        weakSelf.enableSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(CGRectGetWidth(card.bounds) - 70, 18, 0, 0)];
+        weakSelf.enableSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(CGRectGetWidth(card.bounds) - 70, 26, 0, 0)];
         weakSelf.enableSwitch.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
         [weakSelf.enableSwitch addTarget:weakSelf action:@selector(ss16_switchChanged:) forControlEvents:UIControlEventValueChanged];
         [card addSubview:weakSelf.enableSwitch];
     }];
     [self ss16_placeCard:statusCard atY:&y height:statusH];
 
-    // Live preview
-    CGFloat previewH = 468.0;
-    UIView *previewCard = [self ss16_cardWithTitle:@"实时预览" subtitle:@"倾斜手机查看视差" height:previewH content:^(UIView *card, CGFloat top) {
+    // Live preview — phone-shaped portrait frame matching the real screen ratio
+    CGFloat previewW = MIN(CGRectGetWidth(self.scrollView.bounds) - 64.0, 230.0);
+    CGFloat previewH = round(previewW * (932.0 / 430.0));
+    CGFloat previewCardH = 46.0 + previewH + 16.0 + 40.0 + 14.0;
+    UIView *previewCard = [self ss16_cardWithTitle:@"实时预览" height:previewCardH content:^(UIView *card, CGFloat top) {
         CGFloat cw = CGRectGetWidth(card.bounds);
-        weakSelf.previewView = [[SS16ParallaxView alloc] initWithFrame:CGRectMake(16, top, cw - 32, 356)];
+        weakSelf.previewSubtitle = [[UILabel alloc] initWithFrame:CGRectMake(16, 16, cw - 32, 20)];
+        weakSelf.previewSubtitle.font = [UIFont systemFontOfSize:12];
+        weakSelf.previewSubtitle.textColor = [UIColor secondaryLabelColor];
+        weakSelf.previewSubtitle.textAlignment = NSTextAlignmentRight;
+        weakSelf.previewSubtitle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+        [card addSubview:weakSelf.previewSubtitle];
+
+        weakSelf.previewView = [[SS16ParallaxView alloc] initWithFrame:CGRectMake((cw - previewW) / 2.0, top, previewW, previewH)];
         weakSelf.previewView.previewMode = YES;
-        weakSelf.previewView.layer.cornerRadius = 12;
+        weakSelf.previewView.useDraftLayers = YES;
+        weakSelf.previewView.sceneTarget = SS16Preferences.sharedInstance.activeEditScene;
+        weakSelf.previewView.layer.cornerRadius = 18;
+        weakSelf.previewView.layer.borderWidth = 1.0;
+        weakSelf.previewView.layer.borderColor = [UIColor separatorColor].CGColor;
         weakSelf.previewView.layer.masksToBounds = YES;
-        weakSelf.previewView.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        weakSelf.previewView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
         [card addSubview:weakSelf.previewView];
 
         UIButton *btn = [weakSelf ss16_button:@"全屏预览（点击画面关闭）"
                                         style:SS16ButtonStyleSecondary
                                        action:@selector(ss16_fullscreenPreview)];
-        btn.frame = CGRectMake(16, top + 368, cw - 32, 40);
+        btn.frame = CGRectMake(16, top + previewH + 16, cw - 32, 40);
         btn.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:btn];
     }];
-    [self ss16_placeCard:previewCard atY:&y height:previewH];
+    [self ss16_placeCard:previewCard atY:&y height:previewCardH];
 
-    // Layer image selection
-    CGFloat pickH = 186.0;
+    // Layer image selection (independent sets for Lock / Home)
+    CGFloat pickH = 304.0;
     UIView *pickCard = [self ss16_cardWithTitle:@"分层图片" height:pickH content:^(UIView *card, CGFloat top) {
         CGFloat cw = CGRectGetWidth(card.bounds);
+        weakSelf.sceneSegment = [[UISegmentedControl alloc] initWithItems:@[@"锁屏图层", @"桌面图层"]];
+        weakSelf.sceneSegment.selectedSegmentIndex = SS16Preferences.sharedInstance.activeEditScene;
+        weakSelf.sceneSegment.frame = CGRectMake(16, top, cw - 32, 34);
+        weakSelf.sceneSegment.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [weakSelf.sceneSegment addTarget:weakSelf
+                                  action:@selector(ss16_sceneChanged:)
+                        forControlEvents:UIControlEventValueChanged];
+        [card addSubview:weakSelf.sceneSegment];
+
         UIButton *fg = [weakSelf ss16_button:@"选择前景图（透明 PNG 优先）"
                                        style:SS16ButtonStylePrimary
                                       action:@selector(ss16_pickManualForeground)];
-        fg.frame = CGRectMake(16, top, cw - 32, 46);
+        fg.frame = CGRectMake(16, top + 46, cw - 32, 46);
         fg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:fg];
 
         UIButton *bg = [weakSelf ss16_button:@"选择背景图"
                                        style:SS16ButtonStylePrimary
                                       action:@selector(ss16_pickManualBackground)];
-        bg.frame = CGRectMake(16, top + 54, cw - 32, 46);
+        bg.frame = CGRectMake(16, top + 100, cw - 32, 46);
         bg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:bg];
 
-        UILabel *note = [weakSelf ss16_hintLabel:@"前景与背景建议同尺寸；选完背景后自动合成并应用。"];
-        note.frame = CGRectMake(16, top + 108, cw - 32, 30);
+        UIButton *clearFG = [weakSelf ss16_button:@"清除前景图（只用背景）"
+                                            style:SS16ButtonStyleSecondary
+                                           action:@selector(ss16_clearForeground)];
+        clearFG.frame = CGRectMake(16, top + 154, cw - 32, 40);
+        clearFG.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [card addSubview:clearFG];
+
+        UILabel *note = [weakSelf ss16_hintLabel:@"锁屏与桌面各自独立，有图层的场景会自动生效；可只选背景图，也可先选前景再选背景。选图只更新预览，点「立即应用」后生效。"];
+        note.frame = CGRectMake(16, top + 202, cw - 32, 48);
         note.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:note];
     }];
     [self ss16_placeCard:pickCard atY:&y height:pickH];
-
-    // Apply targets: lock screen and/or Home screen
-    CGFloat targetsH = 144.0;
-    UIView *targetsCard = [self ss16_cardWithTitle:@"应用目标" height:targetsH content:^(UIView *card, CGFloat top) {
-        CGFloat cw = CGRectGetWidth(card.bounds);
-        UILabel *lockLabel = [weakSelf ss16_label:@"锁屏壁纸"];
-        lockLabel.frame = CGRectMake(16, top + 6, 200, 28);
-        [card addSubview:lockLabel];
-        weakSelf.lockSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(cw - 70, top + 5, 0, 0)];
-        weakSelf.lockSwitch.tag = 1;
-        weakSelf.lockSwitch.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-        [weakSelf.lockSwitch addTarget:weakSelf action:@selector(ss16_targetSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-        [card addSubview:weakSelf.lockSwitch];
-
-        UILabel *homeLabel = [weakSelf ss16_label:@"桌面壁纸"];
-        homeLabel.frame = CGRectMake(16, top + 52, 200, 28);
-        [card addSubview:homeLabel];
-        weakSelf.homeSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(cw - 70, top + 51, 0, 0)];
-        weakSelf.homeSwitch.tag = 2;
-        weakSelf.homeSwitch.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-        [weakSelf.homeSwitch addTarget:weakSelf action:@selector(ss16_targetSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-        [card addSubview:weakSelf.homeSwitch];
-    }];
-    [self ss16_placeCard:targetsCard atY:&y height:targetsH];
 
     // Adjustable parameters
     CGFloat paramsH = 302.0;
@@ -163,17 +169,18 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     [self ss16_placeCard:paramsCard atY:&y height:paramsH];
 
     // Brief usage guide
-    CGFloat guideH = 320.0;
+    CGFloat guideH = 360.0;
     UIView *guideCard = [self ss16_cardWithTitle:@"使用说明" height:guideH content:^(UIView *card, CGFloat top) {
-        NSString *guide = @"1. 先点「选择前景图」选主体透明背景的 PNG，再点「选择背景图」选照片；选完自动合成并应用。\n"
-                          @"2. 在「应用目标」开启「锁屏壁纸」和/或「桌面壁纸」，可单独或同时使用；桌面图标与操作不受影响。\n"
-                          @"3. 两张图建议同为竖屏且尺寸一致，前景透明底会原样使用，不会额外改动边缘。\n"
-                          @"4. 锁屏或桌面倾斜手机查看视差；在「重合角」附近前景与背景正好对齐，可调该滑块校准。\n"
-                          @"5. 追求跟手调高「平滑系数」，想更稳重调低「视差强度」或调大「静止死区」。\n"
-                          @"6. 卸载插件会自动还原系统壁纸，也可随时用下方按钮手动还原。";
+        NSString *guide = @"1. 在「分层图片」顶部切换「锁屏图层 / 桌面图层」，两套前景与背景完全独立，可分别设置不同的图片；哪一套有图层，锁屏或桌面就自动启用对应视差。\n"
+                          @"2. 可以只点「选择背景图」设置纯背景（无需前景），也可以先选前景图（透明 PNG 优先）再选背景图合成双层；已有前景时点「清除前景图（只用背景）」即可改回纯背景。\n"
+                          @"3. 选图只更新上方预览，不会立刻改变壁纸，确认后点「立即应用」才生效；桌面图标与操作不受影响。\n"
+                          @"4. 两张图建议同为竖屏且尺寸一致，前景透明底原样使用，不会额外改动边缘。\n"
+                          @"5. 锁屏或桌面倾斜手机查看视差；在「重合角」附近前景与背景正好对齐，可调该滑块校准。\n"
+                          @"6. 追求跟手调高「平滑系数」，想更稳重调低「视差强度」或调大「静止死区」。\n"
+                          @"7. 卸载插件会自动还原系统壁纸，也可随时用下方按钮手动还原（会清除两套分层与待应用草稿）。";
         UILabel *label = [weakSelf ss16_hintLabel:guide];
         label.font = [UIFont systemFontOfSize:13];
-        label.frame = CGRectMake(16, top, CGRectGetWidth(card.bounds) - 32, 270);
+        label.frame = CGRectMake(16, top, CGRectGetWidth(card.bounds) - 32, 310);
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:label];
     }];
@@ -183,12 +190,12 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     CGFloat actionH = 118.0;
     UIView *actionCard = [self ss16_cardWithTitle:nil height:actionH content:^(UIView *card, CGFloat top) {
         CGFloat cw = CGRectGetWidth(card.bounds);
-        UIButton *apply = [weakSelf ss16_button:@"立即应用"
-                                          style:SS16ButtonStylePrimary
-                                         action:@selector(ss16_apply)];
-        apply.frame = CGRectMake(16, top + 4, cw - 32, 46);
-        apply.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        [card addSubview:apply];
+        weakSelf.applyButton = [weakSelf ss16_button:@"立即应用"
+                                               style:SS16ButtonStylePrimary
+                                              action:@selector(ss16_apply)];
+        weakSelf.applyButton.frame = CGRectMake(16, top + 4, cw - 32, 46);
+        weakSelf.applyButton.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [card addSubview:weakSelf.applyButton];
 
         UIButton *restore = [weakSelf ss16_button:@"还原系统壁纸"
                                             style:SS16ButtonStyleDestructive
@@ -348,34 +355,63 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 - (void)ss16_prefsChanged {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
     self.enableSwitch.on = prefs.enabled;
-    self.lockSwitch.on = prefs.applyToLockScreen;
-    self.homeSwitch.on = prefs.applyToHomeScreen;
-    BOOL ready = [prefs hasValidLayers];
-    NSString *modeText = prefs.layerMode == 2 ? @"3 层深度" : (prefs.layerMode == 1 ? @"2 层前景" : @"未生成");
-    NSMutableArray<NSString *> *targets = [NSMutableArray array];
-    if (prefs.applyToLockScreen) [targets addObject:@"锁屏"];
-    if (prefs.applyToHomeScreen) [targets addObject:@"桌面"];
-    NSString *targetsText = targets.count > 0 ? [targets componentsJoinedByString:@" + "] : @"未选目标";
-    NSString *stateText = !ready ? @"请先选择前景图与背景图"
-                        : (prefs.enabled ? [NSString stringWithFormat:@"已启用 · %@", targetsText]
-                                         : @"已就绪（未启用）");
-    self.statusLabel.text = [NSString stringWithFormat:@"当前分层：%@ · %@", modeText, stateText];
-    BOOL active = ready && prefs.enabled && targets.count > 0;
-    self.statusDot.backgroundColor = active ? [UIColor systemGreenColor] : [UIColor systemOrangeColor];
+    if (self.sceneSegment.selectedSegmentIndex != prefs.activeEditScene) {
+        self.sceneSegment.selectedSegmentIndex = prefs.activeEditScene;
+    }
+    self.previewSubtitle.text = [NSString stringWithFormat:@"预览%@ · 倾斜手机查看视差",
+                                 [SS16Preferences sceneDisplayName:prefs.activeEditScene]];
+    self.previewView.sceneTarget = prefs.activeEditScene;
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    BOOL anyActive = NO;
+    for (NSNumber *sceneNum in @[@(SS16SceneTargetLock), @(SS16SceneTargetHome)]) {
+        SS16SceneTarget scene = (SS16SceneTarget)sceneNum.integerValue;
+        BOOL ready = [prefs hasValidLayersForScene:scene];
+        BOOL draft = [prefs hasDraftLayersForScene:scene];
+        NSString *name = [SS16Preferences sceneDisplayName:scene];
+        // Draft represents the complete next state of the scene, so a
+        // background-only draft overrides a previously applied foreground.
+        BOOL hasFG = draft ? [prefs hasDraftForegroundForScene:scene]
+                           : [prefs hasForegroundForScene:scene];
+        NSString *layerTag = !hasFG ? @"仅背景" : (([prefs layerModeForScene:scene] == 2) ? @"3层" : @"2层");
+        NSString *state;
+        if (!ready && !draft) {
+            state = @"未设置";
+        } else if (draft) {
+            state = [NSString stringWithFormat:@"待应用·%@", layerTag];
+        } else if (prefs.enabled) {
+            state = [NSString stringWithFormat:@"已启用·%@", layerTag];
+            anyActive = YES;
+        } else {
+            state = [NSString stringWithFormat:@"%@（未启用）", layerTag];
+        }
+        [parts addObject:[NSString stringWithFormat:@"%@：%@", name, state]];
+    }
+    NSString *text = [parts componentsJoinedByString:@"   |   "];
+    BOOL hasDraft = [prefs hasAnyDraftLayers];
+    if (hasDraft) {
+        text = [text stringByAppendingString:@"\n有未应用的更改，点「立即应用」后生效"];
+    }
+    self.statusLabel.text = text;
+    self.statusDot.backgroundColor = hasDraft ? [UIColor systemOrangeColor]
+                                     : (anyActive ? [UIColor systemGreenColor] : [UIColor systemOrangeColor]);
+    [self.applyButton setTitle:(hasDraft ? @"立即应用（含未应用更改）" : @"立即应用")
+                      forState:UIControlStateNormal];
     [self.previewView reloadLayers];
+}
+
+- (void)ss16_sceneChanged:(UISegmentedControl *)sender {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    prefs.activeEditScene = (SS16SceneTarget)sender.selectedSegmentIndex;
+    self.manualForeground = nil;
+    self.manualBackground = nil;
+    [prefs saveWithoutApplying];
+    [self ss16_prefsChanged];
 }
 
 - (void)ss16_switchChanged:(UISwitch *)sender {
     SS16Preferences.sharedInstance.enabled = sender.on;
     [SS16Preferences.sharedInstance save];
-    [self ss16_prefsChanged];
-}
-
-- (void)ss16_targetSwitchChanged:(UISwitch *)sender {
-    SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    if (sender.tag == 1) prefs.applyToLockScreen = sender.on;
-    else if (sender.tag == 2) prefs.applyToHomeScreen = sender.on;
-    [prefs save];
     [self ss16_prefsChanged];
 }
 
@@ -528,6 +564,35 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     [self presentViewController:picker animated:YES completion:nil];
 }
 
+- (void)ss16_clearForeground {
+    self.manualForeground = nil;
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    SS16SceneTarget scene = prefs.activeEditScene;
+    NSString *draftFar = [prefs layerPathForIndex:0 scene:scene draft:YES];
+    NSString *appliedFar = [prefs layerPathForIndex:0 scene:scene draft:NO];
+    NSString *farPath = [[NSFileManager defaultManager] fileExistsAtPath:draftFar] ? draftFar : appliedFar;
+    UIImage *background = farPath ? [UIImage imageWithContentsOfFile:farPath] : nil;
+    if (!background) {
+        [self ss16_updateStatus:@"当前场景还没有背景图，请先点「选择背景图」"];
+        [self ss16_showMessage:@"当前场景还没有背景图，请先点「选择背景图」选择一张背景图。"];
+        return;
+    }
+    [self ss16_updateStatus:[NSString stringWithFormat:@"正在清除%@前景图…",
+                             [SS16Preferences sceneDisplayName:scene]]];
+    __weak typeof(self) weakSelf = self;
+    [SS16DepthProcessor generateBackgroundOnly:background
+                                         scene:scene
+                                         draft:YES
+                                    completion:^(BOOL success, NSString *message) {
+        [weakSelf ss16_updateStatus:success
+            ? [NSString stringWithFormat:@"已清除%@前景图，改为仅背景草稿；点「立即应用」后生效",
+               [SS16Preferences sceneDisplayName:scene]]
+            : (message ?: @"清除前景图失败")];
+        [weakSelf.previewView reloadLayers];
+        if (success) [weakSelf.previewView startMotion];
+    }];
+}
+
 - (void)ss16_pickForeground {
     self.pendingType = SS16PendingAssetTypeForeground;
     [self ss16_openDocumentPicker];
@@ -549,7 +614,9 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 }
 
 - (void)ss16_fullscreenPreview {
-    if (![SS16Preferences.sharedInstance hasValidLayers]) {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    if (![prefs hasValidLayersForScene:prefs.activeEditScene] &&
+        ![prefs hasDraftLayersForScene:prefs.activeEditScene]) {
         [self ss16_showMessage:@"还没有生成分层壁纸，请先完成选图与分层"];
         return;
     }
@@ -558,6 +625,8 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     vc.modalPresentationStyle = UIModalPresentationFullScreen;
     SS16ParallaxView *full = [[SS16ParallaxView alloc] initWithFrame:vc.view.bounds];
     full.previewMode = YES;
+    full.useDraftLayers = YES;
+    full.sceneTarget = prefs.activeEditScene;
     full.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [vc.view addSubview:full];
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -578,15 +647,24 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 
 - (void)ss16_apply {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    if (![prefs hasValidLayers]) {
+    BOOL hasDraft = [prefs hasAnyDraftLayers];
+    BOOL hasApplied = [prefs hasValidLayersForScene:SS16SceneTargetLock] ||
+                      [prefs hasValidLayersForScene:SS16SceneTargetHome];
+    if (!hasDraft && !hasApplied) {
         [self ss16_showMessage:@"还没有生成分层壁纸，请先完成选图与分层"];
         return;
     }
     // Capture the original system lock wallpaper before applying for the first time.
     [SS16Preferences backupSystemWallpaperIfNeeded];
-    prefs.enabled = YES;
-    [prefs save];
-    [self ss16_showMessage:@"已应用。按「应用目标」在锁屏或桌面倾斜手机查看 3D 空间视差；若未立即变化，请锁屏一次或 respring。"];
+    if (hasDraft) {
+        [prefs commitAllDrafts];
+        [self ss16_prefsChanged];
+        [self ss16_showMessage:@"已应用最新分层。有图层的锁屏/桌面会自动启用视差，倾斜手机即可查看。"];
+    } else {
+        prefs.enabled = YES;
+        [prefs save];
+        [self ss16_showMessage:@"已应用。倾斜手机查看 3D 空间视差；若未立即变化，请锁屏一次或 respring。"];
+    }
 }
 
 - (void)ss16_tryRespring {
@@ -603,7 +681,7 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 
 - (void)ss16_restoreWallpaper {
     UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"还原系统壁纸"
-                                                                    message:@"将清除本插件生成的分层与设置，恢复系统锁屏与桌面壁纸并重启 SpringBoard。确定继续？"
+                                                                    message:@"将清除锁屏与桌面的分层、待应用草稿与设置，恢复系统原壁纸并重启 SpringBoard。确定继续？"
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -782,23 +860,36 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         [self ss16_updateStatus:@"已导入底图：点 2A 自动分割，或 2B / 2C 导入前景与深度图"];
         return;
     }
+    NSString *sceneName = [SS16Preferences sceneDisplayName:SS16Preferences.sharedInstance.activeEditScene];
     if (self.pendingType == SS16PendingAssetTypeManualForeground) {
         self.manualForeground = image;
-        [self ss16_updateStatus:@"已选前景图，现在点「B. 选择背景图」自动合成并应用（不透明前景会自动抠出主体）"];
+        [self ss16_updateStatus:[NSString stringWithFormat:@"已选%@前景图，现在点「选择背景图」合成草稿（不透明前景会自动抠出主体）", sceneName]];
         return;
     }
     if (self.pendingType == SS16PendingAssetTypeManualBackground) {
         self.manualBackground = image;
+        __weak typeof(self) weakSelf = self;
+        SS16SceneTarget scene = SS16Preferences.sharedInstance.activeEditScene;
         if (!self.manualForeground) {
-            [self ss16_updateStatus:@"已选背景图，请先点「选择前景图（透明 PNG 优先）」"];
+            [self ss16_updateStatus:[NSString stringWithFormat:@"正在生成%@纯背景草稿…",
+                                     [SS16Preferences sceneDisplayName:scene]]];
+            [SS16DepthProcessor generateBackgroundOnly:image
+                                                 scene:scene
+                                                 draft:YES
+                                            completion:^(BOOL success, NSString *message) {
+                [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功，点「立即应用」后生效" : @"合成失败")];
+                [weakSelf.previewView reloadLayers];
+                if (success) [weakSelf.previewView startMotion];
+            }];
             return;
         }
-        [self ss16_updateStatus:@"正在合成手动双层壁纸…"];
-        __weak typeof(self) weakSelf = self;
+        [self ss16_updateStatus:@"正在合成手动双层草稿…"];
         [SS16DepthProcessor generateLayersFromBackground:image
                                               foreground:self.manualForeground
+                                                   scene:scene
+                                                   draft:YES
                                               completion:^(BOOL success, NSString *message) {
-            [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功" : @"合成失败")];
+            [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功，点「立即应用」后生效" : @"合成失败")];
             [weakSelf.previewView reloadLayers];
             if (success) [weakSelf.previewView startMotion];
         }];

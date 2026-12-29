@@ -20,6 +20,11 @@ static void SS16LogDiagnostic(NSString *text) {
 + (void)ss16_inpaintHoleInRGBA:(uint8_t *)rgba mask:(uint8_t *)mask width:(size_t)w height:(size_t)h;
 + (void)ss16_softenAlphaOnly:(uint8_t *)rgba width:(size_t)w height:(size_t)h;
 + (void)ss16_removeWhiteMatte:(uint8_t *)rgba width:(size_t)w height:(size_t)h;
++ (void)ss16_writeTwoLayerBase:(UIImage *)base
+                     alphaMask:(CGImageRef)alphaMask
+                          size:(CGSize)size
+                         scene:(SS16SceneTarget)scene
+                         draft:(BOOL)draft;
 @end
 
 @implementation SS16DepthProcessor
@@ -28,6 +33,18 @@ static void SS16LogDiagnostic(NSString *text) {
 
 + (void)generateLayersFromBackground:(UIImage *)background
                           foreground:(UIImage *)foreground
+                          completion:(void (^)(BOOL, NSString * _Nullable))completion {
+    [self generateLayersFromBackground:background
+                            foreground:foreground
+                                 scene:[SS16Preferences sharedInstance].activeEditScene
+                                 draft:YES
+                            completion:completion];
+}
+
++ (void)generateLayersFromBackground:(UIImage *)background
+                          foreground:(UIImage *)foreground
+                               scene:(SS16SceneTarget)scene
+                               draft:(BOOL)draft
                           completion:(void (^)(BOOL, NSString * _Nullable))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         CGSize size = [self ss16_outputSize];
@@ -134,18 +151,56 @@ static void SS16LogDiagnostic(NSString *text) {
         if (farCG) CGImageRelease(farCG);
         if (nearCG) CGImageRelease(nearCG);
         BOOL ok = far && softFG
-               && [self ss16_saveImage:far path:[prefs layerPathForIndex:0] JPEG:YES]
-               && [self ss16_saveImage:nil path:[prefs layerPathForIndex:1] JPEG:NO]
-               && [self ss16_saveImage:softFG path:[prefs layerPathForIndex:2] JPEG:NO];
-        if (ok) {
-            prefs.layerMode = 1;
-            prefs.enabled = YES;
-            [prefs save];
+               && [self ss16_saveImage:far path:[prefs layerPathForIndex:0 scene:scene draft:draft] JPEG:YES]
+               && [self ss16_saveImage:nil path:[prefs layerPathForIndex:1 scene:scene draft:draft] JPEG:NO]
+               && [self ss16_saveImage:softFG path:[prefs layerPathForIndex:2 scene:scene draft:draft] JPEG:NO];
+        if (ok && !draft) {
+            [prefs setLayerMode:1 forScene:scene];
+            [prefs saveWithoutApplying];
         }
-        NSString *msg = ok
-            ? (autoCut ? @"已自动抠出前景并合成空间视差壁纸：锁屏后倾斜手机查看效果"
-                       : @"已合成手动双层并应用到锁屏：锁屏后倾斜手机查看视差")
-            : @"写入分层壁纸失败";
+        NSString *sceneName = [SS16Preferences sceneDisplayName:scene];
+        NSString *msg = !ok ? @"写入分层壁纸失败"
+            : (draft ? [NSString stringWithFormat:@"已合成%@分层草稿，预览已更新；点「立即应用」后生效", sceneName]
+                     : [NSString stringWithFormat:@"已合成并应用到%@：倾斜手机查看视差", sceneName]);
+        [self ss16_finish:completion success:ok message:msg];
+    });
+}
+
++ (void)generateBackgroundOnly:(UIImage *)background
+                         scene:(SS16SceneTarget)scene
+                         draft:(BOOL)draft
+                    completion:(void (^)(BOOL, NSString * _Nullable))completion {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CGSize size = [self ss16_outputSize];
+        if (!background || background.size.width <= 0 || background.size.height <= 0) {
+            [self ss16_finish:completion success:NO message:@"背景图片无法解码，请换一张图片重试"];
+            return;
+        }
+        CGFloat scale = MAX(size.width / background.size.width, size.height / background.size.height);
+        CGRect rect = CGRectMake((size.width - background.size.width * scale) / 2.0,
+                                 (size.height - background.size.height * scale) / 2.0,
+                                 background.size.width * scale,
+                                 background.size.height * scale);
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+        format.scale = 1.0;
+        format.opaque = YES;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+        UIImage *far = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [background drawInRect:rect];
+        }];
+        SS16Preferences *prefs = SS16Preferences.sharedInstance;
+        BOOL ok = far != nil
+               && [self ss16_saveImage:far path:[prefs layerPathForIndex:0 scene:scene draft:draft] JPEG:YES]
+               && [self ss16_saveImage:nil path:[prefs layerPathForIndex:1 scene:scene draft:draft] JPEG:NO]
+               && [self ss16_saveImage:nil path:[prefs layerPathForIndex:2 scene:scene draft:draft] JPEG:NO];
+        if (ok && !draft) {
+            [prefs setLayerMode:1 forScene:scene];
+            [prefs saveWithoutApplying];
+        }
+        NSString *sceneName = [SS16Preferences sceneDisplayName:scene];
+        NSString *msg = !ok ? @"写入背景壁纸失败"
+            : (draft ? [NSString stringWithFormat:@"已生成%@纯背景草稿，点「立即应用」后生效", sceneName]
+                     : [NSString stringWithFormat:@"已应用%@纯背景壁纸", sceneName]);
         [self ss16_finish:completion success:ok message:msg];
     });
 }
@@ -228,7 +283,8 @@ static void SS16LogDiagnostic(NSString *text) {
             }
         }
 
-        [self ss16_writeTwoLayerBase:base alphaMask:alphaMask size:size];
+        SS16SceneTarget scene = [SS16Preferences sharedInstance].activeEditScene;
+        [self ss16_writeTwoLayerBase:base alphaMask:alphaMask size:size scene:scene draft:YES];
         CGImageRelease(alphaMask);
         NSString *okMsg = usedCPUFallback
             ? @"已生成 2 层空间视差壁纸（CPU 前景分割，人物前景 + 模糊背景）"
@@ -249,7 +305,8 @@ static void SS16LogDiagnostic(NSString *text) {
             [self ss16_finish:completion success:NO message:@"前景 PNG 没有有效透明通道"];
             return;
         }
-        [self ss16_writeTwoLayerBase:base alphaMask:alphaMask size:size];
+        SS16SceneTarget scene = [SS16Preferences sharedInstance].activeEditScene;
+        [self ss16_writeTwoLayerBase:base alphaMask:alphaMask size:size scene:scene draft:YES];
         CGImageRelease(alphaMask);
         [self ss16_finish:completion success:YES message:@"已生成 2 层空间视差壁纸（自定义前景 + 模糊背景）"];
     });
@@ -278,14 +335,16 @@ static void SS16LogDiagnostic(NSString *text) {
         CGImageRelease(midAlpha);
         CGImageRelease(nearAlpha);
 
-        BOOL ok = [self ss16_saveImage:far path:[[SS16Preferences sharedInstance] layerPathForIndex:0] JPEG:YES]
-               && [self ss16_saveImage:mid path:[[SS16Preferences sharedInstance] layerPathForIndex:1] JPEG:NO]
-               && [self ss16_saveImage:near path:[[SS16Preferences sharedInstance] layerPathForIndex:2] JPEG:NO];
+        SS16Preferences *prefs = SS16Preferences.sharedInstance;
+        SS16SceneTarget scene = prefs.activeEditScene;
+        BOOL ok = [self ss16_saveImage:far path:[prefs layerPathForIndex:0 scene:scene draft:YES] JPEG:YES]
+               && [self ss16_saveImage:mid path:[prefs layerPathForIndex:1 scene:scene draft:YES] JPEG:NO]
+               && [self ss16_saveImage:near path:[prefs layerPathForIndex:2 scene:scene draft:YES] JPEG:NO];
         if (ok) {
-            SS16Preferences.sharedInstance.layerMode = 2;
-            [SS16Preferences.sharedInstance save];
+            [prefs setLayerMode:2 forScene:scene];
+            [prefs saveWithoutApplying];
         }
-        [self ss16_finish:completion success:ok message:ok ? @"已生成 3 层深度视差壁纸" : @"写入分层壁纸失败"];
+        [self ss16_finish:completion success:ok message:ok ? @"已生成 3 层深度草稿，点「立即应用」后生效" : @"写入分层壁纸失败"];
     });
 }
 
@@ -293,7 +352,9 @@ static void SS16LogDiagnostic(NSString *text) {
 
 + (void)ss16_writeTwoLayerBase:(UIImage *)base
                      alphaMask:(CGImageRef)alphaMask
-                          size:(CGSize)size {
+                          size:(CGSize)size
+                         scene:(SS16SceneTarget)scene
+                         draft:(BOOL)draft {
     // Pure CoreGraphics / vImage compositing. Creating CIContext on a background
     // queue crashes CoreImage's EAGL context setup (SIGSEGV at 0x0) on iOS 16.2.
     UIImage *far = [self ss16_blurredBase:base blur:SS16Preferences.sharedInstance.backgroundBlur size:size];
@@ -312,11 +373,13 @@ static void SS16LogDiagnostic(NSString *text) {
     }
 
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    [self ss16_saveImage:farFilled path:[prefs layerPathForIndex:0] JPEG:YES];
-    [self ss16_saveImage:nil path:[prefs layerPathForIndex:1] JPEG:NO];
-    [self ss16_saveImage:near path:[prefs layerPathForIndex:2] JPEG:NO];
-    prefs.layerMode = 1;
-    [prefs save];
+    [self ss16_saveImage:farFilled path:[prefs layerPathForIndex:0 scene:scene draft:draft] JPEG:YES];
+    [self ss16_saveImage:nil path:[prefs layerPathForIndex:1 scene:scene draft:draft] JPEG:NO];
+    [self ss16_saveImage:near path:[prefs layerPathForIndex:2 scene:scene draft:draft] JPEG:NO];
+    if (!draft) {
+        [prefs setLayerMode:1 forScene:scene];
+        [prefs saveWithoutApplying];
+    }
 }
 
 #pragma mark - Vision mask utilities

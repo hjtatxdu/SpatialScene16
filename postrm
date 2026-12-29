@@ -6,6 +6,9 @@ ASSETS="/var/jb/Library/Application Support/SpatialScene16"
 
 case "$1" in
   remove|purge)
+    for d in "$ASSETS/lock" "$ASSETS/home" "$ASSETS/draft_lock" "$ASSETS/draft_home"; do
+        rm -f "$d/layer_far.jpg" "$d/layer_mid.png" "$d/layer_near.png"
+    done
     rm -f "$ASSETS/layer_far.jpg" "$ASSETS/layer_mid.png" "$ASSETS/layer_near.png" \
           "$ASSETS/prefs.plist" "$ASSETS/import.jpg" "$ASSETS/import.png"
     rm -rf "$ASSETS/wallpaper-backup"
