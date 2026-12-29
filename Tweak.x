@@ -45,9 +45,14 @@ static UIView *SS16FindWallpaperView(UIView *root) {
     return best;
 }
 
-static SS16ParallaxView *gSS16ParallaxView = nil;
-static UIView *gSS16HiddenWallpaper = nil;
-static UIView *gSS16HostView = nil;
+// Lock screen and Home screen each get their own parallax overlay so the
+// unlock crossfade never tears down the Home screen wallpaper.
+static SS16ParallaxView *gSS16LockView = nil;
+static UIView *gSS16HiddenLockWallpaper = nil;
+static UIView *gSS16LockHostView = nil;
+static SS16ParallaxView *gSS16HomeView = nil;
+static UIView *gSS16HiddenHomeWallpaper = nil;
+static UIView *gSS16HomeHostView = nil;
 static NSString *gSS16LastSignature = nil;
 // Set the moment an unlock transition is detected. Prevents any UIApplication
 // lifecycle notification from re-installing the opaque overlay while the
@@ -95,6 +100,8 @@ static void SS16UpdateLockSettled(void) {
 }
 
 static void SS16Cleanup(void);
+static void SS16CleanupLock(void);
+static void SS16SyncHomeOverlay(NSArray<UIWindow *> *windows);
 static void SS16ScanAndInstall(void);
 static void SS16MarkUnlock(NSString *reason);
 static void SS16BeginUnlock(NSString *reason);
@@ -140,34 +147,99 @@ static BOOL SS16IsLocked(void) {
     return locked;
 }
 
-static void SS16GlobalInstall(UIViewController *controller, NSArray<UIWindow *> *windows) {
-    SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    SS16ParallaxView *existing = gSS16ParallaxView;
-    SS16TweakLog(@"Install: enabled=%d layerMode=%ld validLayers=%d existing=%d locked=%d",
-                 prefs.enabled, (long)prefs.layerMode, [prefs hasValidLayers], existing != nil, SS16IsLocked());
-    if (![prefs hasValidLayers]) {
-        SS16Cleanup();
-        gSS16LastSignature = nil;
-        return;
-    }
-    if (existing) {
-        if (existing.superview == nil) {
-            SS16Cleanup();
-        } else {
-            existing.hidden = !prefs.enabled;
-            if (prefs.enabled) {
-                [existing startMotion];
-            } else {
-                [existing stopMotion];
-            }
-            return;
+static UIView *SS16HomeScreenHost(NSArray<UIWindow *> *windows) {
+    for (UIWindow *win in windows) {
+        if (!win.hidden && [NSStringFromClass([win class]) isEqualToString:@"SBHomeScreenWindow"]) {
+            return win;
         }
     }
+    for (UIWindow *win in windows) {
+        NSString *cls = NSStringFromClass([win class]);
+        if (win.hidden || ![cls containsString:@"HomeScreen"]) continue;
+        if ([cls containsString:@"ControlCenter"] || [cls containsString:@"Notification"]) continue;
+        return win;
+    }
+    return nil;
+}
 
-    // Prefer the visible lock screen (CoverSheet) window as host. Inserting an
-    // opaque parallax view at index 0 covers the system wallpaper on the lock
-    // screen without hiding any system window, so the home screen wallpaper
-    // comes back automatically as soon as the parallax view is removed.
+static void SS16RemoveOverlay(SS16ParallaxView * __strong *viewRef,
+                              UIView * __strong *hostRef,
+                              UIView * __strong *hiddenRef) {
+    if (viewRef && *viewRef) {
+        [*viewRef stopMotion];
+        [*viewRef removeFromSuperview];
+        *viewRef = nil;
+    }
+    if (hiddenRef && *hiddenRef) {
+        (*hiddenRef).hidden = NO;
+        *hiddenRef = nil;
+    }
+    if (hostRef) *hostRef = nil;
+}
+
+static void SS16InstallOverlay(UIView *host,
+                               BOOL visible,
+                               BOOL homeMode,
+                               SS16ParallaxView * __strong *viewRef,
+                               UIView * __strong *hostRef,
+                               UIView * __strong *hiddenRef) {
+    if (!host) return;
+    if (*viewRef && (*viewRef).superview != host) {
+        SS16RemoveOverlay(viewRef, hostRef, hiddenRef);
+    }
+    if (*viewRef) {
+        (*viewRef).hidden = !visible;
+        *hostRef = host;
+        if (visible) [*viewRef startMotion];
+        else [*viewRef stopMotion];
+        return;
+    }
+    // Insert at the system wallpaper view's index so the overlay sits below
+    // icons, widgets and the dock, and hide only that inner wallpaper UIView
+    // (never a UIWindow).
+    UIView *wallpaperView = SS16FindWallpaperView(host);
+    NSUInteger insertIndex = wallpaperView && wallpaperView.superview == host
+        ? [host.subviews indexOfObject:wallpaperView] : 0;
+    if (wallpaperView && wallpaperView.superview == host &&
+        ![wallpaperView isKindOfClass:[UIWindow class]]) {
+        wallpaperView.hidden = YES;
+        *hiddenRef = wallpaperView;
+    }
+    *hostRef = host;
+
+    SS16ParallaxView *parallax = [[SS16ParallaxView alloc] initWithFrame:host.bounds];
+    parallax.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    parallax.homeScreenMode = homeMode;
+    // Never intercept touches: home icons, widgets and lock gestures stay live.
+    parallax.userInteractionEnabled = NO;
+    parallax.hidden = !visible;
+    [host insertSubview:parallax atIndex:MIN(insertIndex, host.subviews.count)];
+    *viewRef = parallax;
+    if (visible) [parallax startMotion];
+    SS16TweakLog(@"installed overlay host=%@ wallpaper=%@ index=%lu visible=%d",
+                 NSStringFromClass([host class]),
+                 wallpaperView ? NSStringFromClass([wallpaperView class]) : @"(nil)",
+                 (unsigned long)insertIndex, visible);
+    [parallax ss16_dumpState];
+}
+
+static void SS16SyncHomeOverlay(NSArray<UIWindow *> *windows) {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    if (!prefs.enabled || !prefs.applyToHomeScreen || ![prefs hasValidLayers]) {
+        SS16RemoveOverlay(&gSS16HomeView, &gSS16HomeHostView, &gSS16HiddenHomeWallpaper);
+        return;
+    }
+    UIView *host = SS16HomeScreenHost(windows);
+    BOOL unlocked = !SS16IsLocked() || SS16HomeWindowVisible();
+    SS16InstallOverlay(host, unlocked, YES, &gSS16HomeView, &gSS16HomeHostView, &gSS16HiddenHomeWallpaper);
+}
+
+static void SS16SyncLockOverlay(UIViewController *controller, NSArray<UIWindow *> *windows) {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    if (!prefs.enabled || !prefs.applyToLockScreen || ![prefs hasValidLayers]) {
+        SS16CleanupLock();
+        return;
+    }
     UIView *host = nil;
     for (UIWindow *win in windows) {
         NSString *cls = NSStringFromClass([win class]);
@@ -176,72 +248,42 @@ static void SS16GlobalInstall(UIViewController *controller, NSArray<UIWindow *> 
             break;
         }
     }
-    if (!host) {
-        host = controller.isViewLoaded ? controller.view : nil;
-    }
+    if (!host) host = controller.isViewLoaded ? controller.view : nil;
     if (!host) {
         for (UIWindow *win in windows) {
             if (win.isKeyWindow) { host = win; break; }
         }
     }
     if (!host) return;
-
-    UIView *wallpaperView = SS16FindWallpaperView(host);
-    if (!wallpaperView) {
-        for (UIWindow *win in windows) {
-            UIView *found = SS16FindWallpaperView(win);
-            if (found && found.superview == host) {
-                wallpaperView = found;
-                break;
-            }
-        }
-    }
-    NSUInteger insertIndex = wallpaperView && wallpaperView.superview == host
-        ? [host.subviews indexOfObject:wallpaperView] : 0;
-    SS16TweakLog(@"host=%@ wallpaper=%@ index=%lu", NSStringFromClass([host class]),
-                 wallpaperView ? NSStringFromClass([wallpaperView class]) : @"(nil)",
-                 (unsigned long)insertIndex);
-
-    // Only hide an inner wallpaper UIView belonging to the same host; never
-    // hide a UIWindow (that would break the home screen wallpaper).
-    if (wallpaperView && wallpaperView.superview == host && ![wallpaperView isKindOfClass:[UIWindow class]]) {
-        wallpaperView.hidden = YES;
-        gSS16HiddenWallpaper = wallpaperView;
-    }
-    gSS16HostView = host;
-
-    SS16ParallaxView *parallax = [[SS16ParallaxView alloc] initWithFrame:host.bounds];
-    parallax.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    parallax.hidden = !prefs.enabled;
-    [host insertSubview:parallax atIndex:MIN(insertIndex, host.subviews.count)];
-    gSS16ParallaxView = parallax;
-    SS16TweakLog(@"installed parallax view");
-    [parallax ss16_dumpState];
+    SS16InstallOverlay(host, YES, NO, &gSS16LockView, &gSS16LockHostView, &gSS16HiddenLockWallpaper);
 }
 
 static void SS16Start(UIViewController *controller) {
     SS16ScanAndInstall();
-    if (gSS16ParallaxView && SS16Preferences.sharedInstance.enabled) {
-        [gSS16ParallaxView startMotion];
+    if (gSS16LockView && SS16Preferences.sharedInstance.enabled) {
+        [gSS16LockView startMotion];
     }
+    SS16SyncHomeOverlay([UIApplication sharedApplication].windows);
 }
 
 static void SS16Layout(UIViewController *controller) {
-    if (gSS16ParallaxView && gSS16HostView) {
-        gSS16ParallaxView.frame = gSS16HostView.bounds;
+    if (gSS16LockView && gSS16LockHostView) {
+        gSS16LockView.frame = gSS16LockHostView.bounds;
+    }
+    if (gSS16HomeView && gSS16HomeHostView) {
+        gSS16HomeView.frame = gSS16HomeHostView.bounds;
     }
 }
 
+static void SS16CleanupLock(void) {
+    if (gSS16LockView) SS16TweakLog(@"cleanup: lock overlay removed");
+    SS16RemoveOverlay(&gSS16LockView, &gSS16LockHostView, &gSS16HiddenLockWallpaper);
+}
+
 static void SS16Cleanup(void) {
-    if (gSS16ParallaxView) {
-        SS16TweakLog(@"cleanup: overlay removed");
-    }
-    [gSS16ParallaxView stopMotion];
-    [gSS16ParallaxView removeFromSuperview];
-    gSS16ParallaxView = nil;
-    gSS16HiddenWallpaper.hidden = NO;
-    gSS16HiddenWallpaper = nil;
-    gSS16HostView = nil;
+    SS16CleanupLock();
+    if (gSS16HomeView) SS16TweakLog(@"cleanup: home overlay removed");
+    SS16RemoveOverlay(&gSS16HomeView, &gSS16HomeHostView, &gSS16HiddenHomeWallpaper);
 }
 
 static void SS16MarkUnlock(NSString *reason) {
@@ -257,9 +299,9 @@ static void SS16MarkUnlock(NSString *reason) {
         // restore the overlay instead of leaving the system wallpaper exposed.
         gSS16UnlockInProgress = NO;
         gSS16LockSettled = NO;
-        if (gSS16ParallaxView) {
-            gSS16ParallaxView.alpha = 1.0;
-            [gSS16ParallaxView startMotion];
+        if (gSS16LockView) {
+            gSS16LockView.alpha = 1.0;
+            [gSS16LockView startMotion];
         }
         SS16TweakLog(@"fade aborted (%@): still locked, overlay restored", reason);
         SS16ScanAndInstall();
@@ -268,9 +310,10 @@ static void SS16MarkUnlock(NSString *reason) {
     gSS16LockSettled = NO;
     if (!gSS16UnlockInProgress) {
         gSS16UnlockInProgress = YES;
-        SS16TweakLog(@"unlock detected (%@) -> overlay removed, re-install blocked", reason);
+        SS16TweakLog(@"unlock detected (%@) -> lock overlay removed, re-install blocked", reason);
     }
-    SS16Cleanup();
+    SS16CleanupLock();
+    SS16SyncHomeOverlay([UIApplication sharedApplication].windows);
     gSS16LastSignature = nil;
 }
 
@@ -294,8 +337,8 @@ static void SS16BeginUnlock(NSString *reason) {
             SS16CancelUnlockFade();
             gSS16UnlockInProgress = NO;
             SS16TweakLog(@"still locked -> unlock fade aborted, overlay restored");
-            if (gSS16ParallaxView && SS16Preferences.sharedInstance.enabled) {
-                [gSS16ParallaxView startMotion];
+            if (gSS16LockView && SS16Preferences.sharedInstance.enabled) {
+                [gSS16LockView startMotion];
             }
         }
         return;
@@ -303,19 +346,20 @@ static void SS16BeginUnlock(NSString *reason) {
     gSS16LockSettled = NO;
     if (!gSS16UnlockInProgress) {
         gSS16UnlockInProgress = YES;
-        SS16TweakLog(@"unlock begin (%@) -> fade overlay with CoverSheet", reason);
+        SS16TweakLog(@"unlock begin (%@) -> fade lock overlay with CoverSheet", reason);
     }
-    if (!gSS16ParallaxView) {
-        SS16Cleanup();
+    if (!gSS16LockView) {
+        SS16CleanupLock();
+        SS16SyncHomeOverlay([UIApplication sharedApplication].windows);
         return;
     }
-    [gSS16ParallaxView stopMotion];
+    [gSS16LockView stopMotion];
     if (!gSS16UnlockFadeTimer) {
         gSS16UnlockFadeStart = CFAbsoluteTimeGetCurrent();
         gSS16UnlockFadeTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0
                                                                 repeats:YES
                                                                   block:^(NSTimer *timer) {
-            if (!gSS16ParallaxView) {
+            if (!gSS16LockView) {
                 [timer invalidate];
                 gSS16UnlockFadeTimer = nil;
                 return;
@@ -323,7 +367,7 @@ static void SS16BeginUnlock(NSString *reason) {
             double elapsed = CFAbsoluteTimeGetCurrent() - gSS16UnlockFadeStart;
             double p = MIN(1.0, MAX(0.0, elapsed / 0.18));
             double eased = p * p * (3.0 - 2.0 * p);
-            gSS16ParallaxView.alpha = (CGFloat)(1.0 - eased);
+            gSS16LockView.alpha = (CGFloat)(1.0 - eased);
             if (p >= 1.0) {
                 [timer invalidate];
                 gSS16UnlockFadeTimer = nil;
@@ -337,7 +381,7 @@ static void SS16CancelUnlockFade(void) {
     if (gSS16UnlockFadeTimer) {
         [gSS16UnlockFadeTimer invalidate];
         gSS16UnlockFadeTimer = nil;
-        gSS16ParallaxView.alpha = 1.0;
+        gSS16LockView.alpha = 1.0;
         SS16TweakLog(@"unlock fade cancelled (still locked)");
     }
 }
@@ -392,8 +436,10 @@ static void SS16ScanAndInstall(void) {
         return;
     }
     SS16UpdateLockSettled();
-    if (gSS16UnlockInProgress) return;
     NSArray<UIWindow *> *windows = [UIApplication sharedApplication].windows;
+    // Home wallpaper is independent of the lock-screen unlock fade latch.
+    SS16SyncHomeOverlay(windows);
+    if (gSS16UnlockInProgress) return;
     NSMutableArray<UIViewController *> *controllers = [NSMutableArray array];
     NSMutableArray<NSString *> *windowSummary = [NSMutableArray array];
     NSMutableArray<NSString *> *classNames = [NSMutableArray array];
@@ -435,10 +481,11 @@ static void SS16ScanAndInstall(void) {
                      lockController ? NSStringFromClass([lockController class]) : @"(nil)");
     }
     if (lockScreenSignal) {
-        SS16GlobalInstall(lockController, windows);
+        SS16SyncLockOverlay(lockController, windows);
     } else {
-        SS16Cleanup();
+        SS16CleanupLock();
     }
+    SS16SyncHomeOverlay(windows);
     (void)homeWindowVisible;
 }
 
@@ -490,8 +537,8 @@ static void SS16LockStateCallback(CFNotificationCenterRef center,
             // clear the latch so the plugin never disappears after locking.
             SS16CancelUnlockFade();
             gSS16UnlockInProgress = NO;
-            if (gSS16ParallaxView && SS16Preferences.sharedInstance.enabled) {
-                [gSS16ParallaxView startMotion];
+            if (gSS16LockView && SS16Preferences.sharedInstance.enabled) {
+                [gSS16LockView startMotion];
             }
             SS16TweakLog(@"still locked -> overlay restored, re-install unblocked");
             SS16ScanAndInstall();
@@ -565,7 +612,7 @@ static void SS16HookViewDidLayoutSubviews(id self, SEL _cmd) {
 }
 
 static void SS16HookDealloc(id self, SEL _cmd) {
-    SS16Cleanup();
+    SS16CleanupLock();
     if (origDealloc) ((void (*)(id, SEL))origDealloc)(self, _cmd);
 }
 

@@ -1,6 +1,6 @@
 Package: com.spatialscene16
 Name: SpatialScene16
-Version: 1.0.0
+Version: 1.1.0
 Architecture: iphoneos-arm64
 Description: iOS 27-style Spatial Scenes 3D parallax lock screen wallpaper for iOS 16.2 (Dopamine rootless). Uses CoreMotion + on-device Vision foreground segmentation / depth maps.
 Maintainer: SpatialScene16

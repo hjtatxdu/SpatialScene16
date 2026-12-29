@@ -15,6 +15,8 @@ extern NSString *const SS16WallpaperBackupDir;
 - (void)save;
 
 @property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, assign) BOOL applyToLockScreen;   // show parallax on the lock screen
+@property (nonatomic, assign) BOOL applyToHomeScreen;   // show parallax on the home screen
 @property (nonatomic, assign) CGFloat parallaxStrength; // max foreground shift in points, 0..40
 @property (nonatomic, assign) CGFloat tiltAngle;        // max 3D rotation in degrees, 0..6
 @property (nonatomic, assign) CGFloat backgroundBlur;   // blur radius for far layer, 0..30

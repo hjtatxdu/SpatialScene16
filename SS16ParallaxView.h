@@ -8,6 +8,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// YES for the in-app preview (always visible regardless of the lock screen switch).
 @property (nonatomic, assign) BOOL previewMode;
 
+/// YES for the Home screen instance: it is allowed to animate while unlocked
+/// and does not trigger the lock-screen unlock transition.
+@property (nonatomic, assign) BOOL homeScreenMode;
+
 - (void)reloadLayers;
 - (void)startMotion;
 - (void)stopMotion;

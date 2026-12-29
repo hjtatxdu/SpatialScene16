@@ -434,7 +434,7 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
     // view. During lock-in, SpringBoard animates CoverSheet alpha and leaves
     // SBHomeScreenWindow visible for a moment; treating those window fades as
     // an unlock removed our overlay right after it appeared on the lock screen.
-    if (!self.previewMode && !SS16LockScreenIsLocked()) {
+    if (!self.previewMode && !self.homeScreenMode && !SS16LockScreenIsLocked()) {
         [self stopMotion];
         [[NSNotificationCenter defaultCenter] postNotificationName:@"SS16HostFadingOutNotification" object:nil];
         return;

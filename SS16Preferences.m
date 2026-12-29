@@ -54,6 +54,8 @@ static NSArray<NSString *> *SS16WallpaperFiles(void) {
             [_dictionary addEntriesFromDictionary:disk];
         }
         _enabled = [self ss16_boolForKey:@"enabled" default:YES];
+        _applyToLockScreen = [self ss16_boolForKey:@"applyToLockScreen" default:YES];
+        _applyToHomeScreen = [self ss16_boolForKey:@"applyToHomeScreen" default:NO];
         _parallaxStrength = [self ss16_numberForKey:@"parallaxStrength" default:22.0];
         _tiltAngle = [self ss16_numberForKey:@"tiltAngle" default:4.0];
         _backgroundBlur = [self ss16_numberForKey:@"backgroundBlur" default:8.0];
@@ -82,6 +84,8 @@ static NSArray<NSString *> *SS16WallpaperFiles(void) {
 - (void)save {
     @synchronized (self) {
         _dictionary[@"enabled"] = @(_enabled);
+        _dictionary[@"applyToLockScreen"] = @(_applyToLockScreen);
+        _dictionary[@"applyToHomeScreen"] = @(_applyToHomeScreen);
         _dictionary[@"parallaxStrength"] = @(_parallaxStrength);
         _dictionary[@"tiltAngle"] = @(_tiltAngle);
         _dictionary[@"backgroundBlur"] = @(_backgroundBlur);
