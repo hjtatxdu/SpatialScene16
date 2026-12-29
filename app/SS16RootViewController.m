@@ -409,6 +409,46 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     [self ss16_prefsChanged];
 }
 
+// Loads a layer that already exists for a scene: draft first, then applied.
+- (UIImage *)ss16_existingLayerForScene:(SS16SceneTarget)scene index:(NSInteger)index {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *draftPath = [prefs layerPathForIndex:index scene:scene draft:YES];
+    NSString *appliedPath = [prefs layerPathForIndex:index scene:scene draft:NO];
+    NSString *path = (draftPath && [fm fileExistsAtPath:draftPath]) ? draftPath
+                   : ((appliedPath && [fm fileExistsAtPath:appliedPath]) ? appliedPath : nil);
+    return path ? [UIImage imageWithContentsOfFile:path] : nil;
+}
+
+- (void)ss16_generateManualDraftWithBackground:(UIImage *)background
+                                    foreground:(UIImage *)foreground
+                                         scene:(SS16SceneTarget)scene {
+    __weak typeof(self) weakSelf = self;
+    NSString *sceneName = [SS16Preferences sceneDisplayName:scene];
+    if (foreground) {
+        [self ss16_updateStatus:[NSString stringWithFormat:@"正在合成%@双层草稿（背景+前景）…", sceneName]];
+        [SS16DepthProcessor generateLayersFromBackground:background
+                                              foreground:foreground
+                                                   scene:scene
+                                                   draft:YES
+                                              completion:^(BOOL success, NSString *message) {
+            [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功，点「立即应用」后生效" : @"合成失败")];
+            [weakSelf.previewView reloadLayers];
+            if (success) [weakSelf.previewView startMotion];
+        }];
+    } else {
+        [self ss16_updateStatus:[NSString stringWithFormat:@"正在生成%@纯背景草稿…", sceneName]];
+        [SS16DepthProcessor generateBackgroundOnly:background
+                                             scene:scene
+                                             draft:YES
+                                        completion:^(BOOL success, NSString *message) {
+            [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功，点「立即应用」后生效" : @"合成失败")];
+            [weakSelf.previewView reloadLayers];
+            if (success) [weakSelf.previewView startMotion];
+        }];
+    }
+}
+
 - (void)ss16_switchChanged:(UISwitch *)sender {
     SS16Preferences.sharedInstance.enabled = sender.on;
     [SS16Preferences.sharedInstance save];
@@ -860,39 +900,27 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         [self ss16_updateStatus:@"已导入底图：点 2A 自动分割，或 2B / 2C 导入前景与深度图"];
         return;
     }
-    NSString *sceneName = [SS16Preferences sceneDisplayName:SS16Preferences.sharedInstance.activeEditScene];
+    SS16SceneTarget scene = SS16Preferences.sharedInstance.activeEditScene;
+    NSString *sceneName = [SS16Preferences sceneDisplayName:scene];
     if (self.pendingType == SS16PendingAssetTypeManualForeground) {
         self.manualForeground = image;
-        [self ss16_updateStatus:[NSString stringWithFormat:@"已选%@前景图，现在点「选择背景图」合成草稿（不透明前景会自动抠出主体）", sceneName]];
+        // Compose immediately with the background already picked in this
+        // session or already stored for the scene (draft first, then applied),
+        // so choosing background first and foreground second works too.
+        UIImage *background = self.manualBackground ?: [self ss16_existingLayerForScene:scene index:0];
+        if (background) {
+            [self ss16_generateManualDraftWithBackground:background foreground:image scene:scene];
+        } else {
+            [self ss16_updateStatus:[NSString stringWithFormat:@"已选%@前景图，接着点「选择背景图」合成草稿（不透明前景会自动抠出主体）", sceneName]];
+        }
         return;
     }
     if (self.pendingType == SS16PendingAssetTypeManualBackground) {
         self.manualBackground = image;
-        __weak typeof(self) weakSelf = self;
-        SS16SceneTarget scene = SS16Preferences.sharedInstance.activeEditScene;
-        if (!self.manualForeground) {
-            [self ss16_updateStatus:[NSString stringWithFormat:@"正在生成%@纯背景草稿…",
-                                     [SS16Preferences sceneDisplayName:scene]]];
-            [SS16DepthProcessor generateBackgroundOnly:image
-                                                 scene:scene
-                                                 draft:YES
-                                            completion:^(BOOL success, NSString *message) {
-                [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功，点「立即应用」后生效" : @"合成失败")];
-                [weakSelf.previewView reloadLayers];
-                if (success) [weakSelf.previewView startMotion];
-            }];
-            return;
-        }
-        [self ss16_updateStatus:@"正在合成手动双层草稿…"];
-        [SS16DepthProcessor generateLayersFromBackground:image
-                                              foreground:self.manualForeground
-                                                   scene:scene
-                                                   draft:YES
-                                              completion:^(BOOL success, NSString *message) {
-            [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功，点「立即应用」后生效" : @"合成失败")];
-            [weakSelf.previewView reloadLayers];
-            if (success) [weakSelf.previewView startMotion];
-        }];
+        // Keep the newly picked foreground, or the foreground already stored
+        // for this scene; otherwise this is a background-only draft.
+        UIImage *foreground = self.manualForeground ?: [self ss16_existingLayerForScene:scene index:2];
+        [self ss16_generateManualDraftWithBackground:image foreground:foreground scene:scene];
         return;
     }
     if (self.pendingType == SS16PendingAssetTypeForeground) {

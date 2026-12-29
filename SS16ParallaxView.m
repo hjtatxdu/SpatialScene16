@@ -172,13 +172,25 @@ static CGFloat SS16ApplyDeadZone(CGFloat value, CGFloat dead) {
 - (void)setHomeScreenMode:(BOOL)homeScreenMode {
     _homeScreenMode = homeScreenMode;
     if (!self.sceneTargetExplicit) {
-        _sceneTarget = homeScreenMode ? SS16SceneTargetHome : SS16SceneTargetLock;
+        SS16SceneTarget target = homeScreenMode ? SS16SceneTargetHome : SS16SceneTargetLock;
+        if (_sceneTarget != target) {
+            _sceneTarget = target;
+            // initWithFrame: loaded layers for the default (lock) scene before
+            // this property was assigned; reload so the Home overlay actually
+            // renders the Home scene's background/foreground instead of the
+            // lock scene's copies.
+            [self reloadLayers];
+        }
     }
 }
 
 - (void)setSceneTarget:(SS16SceneTarget)sceneTarget {
+    BOOL needsReload = (_sceneTarget != sceneTarget) || !self.sceneTargetExplicit;
     _sceneTarget = sceneTarget;
     self.sceneTargetExplicit = YES;
+    if (needsReload) {
+        [self reloadLayers];
+    }
 }
 
 - (void)dealloc {

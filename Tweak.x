@@ -53,14 +53,33 @@ static UIView *gSS16LockHostView = nil;
 static SS16ParallaxView *gSS16HomeView = nil;
 static UIView *gSS16HiddenHomeWallpaper = nil;
 static UIView *gSS16HomeHostView = nil;
+// Our replacement system wallpaper. Two opaque image views carry the active
+// background image so the system's own posters are never exposed:
+//  - gSS16WallBackdropView sits on top of the system wallpaper window
+//    (_SBWallpaperSecureWindow) and the system poster subviews inside that
+//    window are hidden while it is active. This replaces the system wallpaper
+//    itself for both the lock screen and the Home screen.
+//  - gSS16HomeBackdropView sits at the bottom of SBHomeScreenWindow (behind
+//    the icons and the Home parallax overlay) as a safety net for frames
+//    where the wallpaper window is temporarily hidden during app transitions.
+// Restoring ("还原系统壁纸") removes both and unhides the system poster views.
+static UIImageView *gSS16WallBackdropView = nil;
+static UIView *gSS16WallBackdropHost = nil;
+static NSString *gSS16WallBackdropPath = nil;
+static UIImageView *gSS16HomeBackdropView = nil;
+static UIView *gSS16HomeBackdropHost = nil;
+static NSString *gSS16HomeBackdropPath = nil;
+static NSMutableArray<UIView *> *gSS16SuppressedWallpaperViews = nil;
 static NSString *gSS16LastSignature = nil;
 // Set the moment an unlock transition is detected. Prevents any UIApplication
 // lifecycle notification from re-installing the opaque overlay while the
 // CoverSheet window is still technically visible during its dismissal.
 static BOOL gSS16UnlockInProgress = NO;
 static BOOL gSS16LockSettled = NO;
-static NSTimer *gSS16UnlockFadeTimer = nil;
+static NSTimer *gSS16UnlockTimer = nil;
+static CFAbsoluteTime gSS16UnlockStart = 0;
 static CFAbsoluteTime gSS16UnlockFadeStart = 0;
+static BOOL gSS16UnlockFadeDone = NO;
 static CFAbsoluteTime gSS16BootTime = 0;
 static BOOL SS16IsLocked(void);
 
@@ -87,7 +106,24 @@ static BOOL SS16HomeWindowVisible(void) {
     return NO;
 }
 
+// YES only once every CoverSheet window is hidden, detached or almost fully
+// transparent. Used to defer restoring the system wallpaper until the unlock
+// swipe animation has actually finished on screen.
+static BOOL SS16CoverSheetCompletelyGone(void) {
+    for (UIWindow *win in [UIApplication sharedApplication].windows) {
+        NSString *cls = [[NSStringFromClass([win class]) lowercaseString] copy];
+        if (![cls containsString:@"coversheet"]) continue;
+        CGFloat alpha = win.alpha * win.layer.opacity;
+        if (!win.hidden && alpha > 0.02) return NO;
+    }
+    return YES;
+}
+
 static void SS16UpdateLockSettled(void) {
+    if (gSS16UnlockInProgress) {
+        gSS16LockSettled = NO;
+        return;
+    }
     BOOL locked = SS16IsLocked();
     BOOL coverFullyVisible = NO;
     BOOL homeVisible = SS16HomeWindowVisible();
@@ -102,10 +138,12 @@ static void SS16UpdateLockSettled(void) {
 static void SS16Cleanup(void);
 static void SS16CleanupLock(void);
 static void SS16SyncHomeOverlay(NSArray<UIWindow *> *windows);
+static void SS16SyncBackdrop(NSArray<UIWindow *> *windows);
 static void SS16ScanAndInstall(void);
 static void SS16MarkUnlock(NSString *reason);
 static void SS16BeginUnlock(NSString *reason);
 static void SS16CancelUnlockFade(void);
+static void SS16EnsureUnlockMonitor(void);
 
 // Query SpringBoard's authoritative lock state. During the unlock transition
 // the CoverSheet window is still present and unhidden, so scanning windows
@@ -190,6 +228,10 @@ static void SS16InstallOverlay(UIView *host,
     }
     if (*viewRef) {
         (*viewRef).hidden = !visible;
+        if (visible) {
+            // A previous unlock fade may have left alpha at 0.
+            (*viewRef).alpha = 1.0;
+        }
         *hostRef = host;
         if (visible) [*viewRef startMotion];
         else [*viewRef stopMotion];
@@ -224,14 +266,169 @@ static void SS16InstallOverlay(UIView *host,
     [parallax ss16_dumpState];
 }
 
+static void SS16RemoveBackdropView(UIImageView * __strong *viewRef,
+                                   UIView * __strong *hostRef,
+                                   NSString * __strong *pathRef) {
+    if (viewRef && *viewRef) {
+        [*viewRef removeFromSuperview];
+        *viewRef = nil;
+    }
+    if (hostRef) *hostRef = nil;
+    if (pathRef) *pathRef = nil;
+}
+
+// Unhide the original system poster views inside the wallpaper window so the
+// original system wallpaper is fully restored.
+static void SS16RestoreSuppressedWallpaper(void) {
+    for (UIView *view in gSS16SuppressedWallpaperViews) {
+        if (view.superview) view.hidden = NO;
+    }
+    gSS16SuppressedWallpaperViews = nil;
+}
+
+static void SS16RemoveBackdrop(void) {
+    SS16RemoveBackdropView(&gSS16WallBackdropView, &gSS16WallBackdropHost, &gSS16WallBackdropPath);
+    SS16RemoveBackdropView(&gSS16HomeBackdropView, &gSS16HomeBackdropHost, &gSS16HomeBackdropPath);
+    SS16RestoreSuppressedWallpaper();
+}
+
+// Hide every pre-existing subview of the system wallpaper window (the remote
+// poster views rendered by PosterBoard) so only our replacement background is
+// visible. Re-applied on every sync because SpringBoard may re-add poster
+// views when switching between lock and Home posters.
+static void SS16SuppressSystemWallpaper(UIView *wallpaperHost) {
+    if (!wallpaperHost) return;
+    if (!gSS16SuppressedWallpaperViews) gSS16SuppressedWallpaperViews = [NSMutableArray array];
+    for (UIView *sub in wallpaperHost.subviews) {
+        if (sub == gSS16WallBackdropView) continue;
+        if ([gSS16SuppressedWallpaperViews containsObject:sub]) {
+            if (!sub.hidden) sub.hidden = YES;
+            continue;
+        }
+        sub.hidden = YES;
+        [gSS16SuppressedWallpaperViews addObject:sub];
+        SS16TweakLog(@"suppressed system wallpaper subview %@", NSStringFromClass([sub class]));
+    }
+}
+
+static void SS16SyncBackdropView(UIView *host,
+                                 UIImageView * __strong *viewRef,
+                                 UIView * __strong *hostRef,
+                                 NSString * __strong *pathRef,
+                                 NSString *path,
+                                 BOOL atBottom) {
+    if (!host || path.length == 0) {
+        SS16RemoveBackdropView(viewRef, hostRef, pathRef);
+        return;
+    }
+    UIImage *image = [UIImage imageWithContentsOfFile:path];
+    if (!image) {
+        SS16RemoveBackdropView(viewRef, hostRef, pathRef);
+        return;
+    }
+    if (*viewRef && *hostRef == host && (*viewRef).superview == host) {
+        if (![*pathRef isEqualToString:path]) {
+            (*viewRef).image = image;
+            *pathRef = [path copy];
+        }
+        (*viewRef).frame = host.bounds;
+        if (atBottom) [host sendSubviewToBack:*viewRef];
+        else [host bringSubviewToFront:*viewRef];
+        return;
+    }
+    SS16RemoveBackdropView(viewRef, hostRef, pathRef);
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:host.bounds];
+    iv.image = image;
+    iv.contentMode = UIViewContentModeScaleAspectFill;
+    iv.clipsToBounds = YES;
+    iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    iv.userInteractionEnabled = NO;
+    if (atBottom) [host insertSubview:iv atIndex:0];
+    else [host addSubview:iv];
+    *viewRef = iv;
+    *hostRef = host;
+    *pathRef = [path copy];
+    SS16TweakLog(@"backdrop installed host=%@ atBottom=%d bounds=%@",
+                 NSStringFromClass([host class]), atBottom, NSStringFromCGRect(host.bounds));
+}
+
+// Replace the system wallpaper with the configured background image. The
+// system poster views inside _SBWallpaperSecureWindow are hidden and covered
+// by our own opaque background, which shows:
+//   locked   -> lock scene background (lock/layer_far.jpg)
+//   unlocked -> home scene background when the Home scene has layers,
+//               otherwise the lock scene background
+// Because the replacement lives inside the system wallpaper window itself,
+// all SpringBoard wallpaper transitions (unlock swipe, app open/close, app
+// switcher) move/scale our background together with the wallpaper, so the
+// original system wallpaper is never exposed.
+static void SS16SyncBackdrop(NSArray<UIWindow *> *windows) {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    BOOL lockOK = prefs.enabled && [prefs hasValidLayersForScene:SS16SceneTargetLock];
+    BOOL homeOK = prefs.enabled && [prefs hasValidLayersForScene:SS16SceneTargetHome];
+    if (!lockOK && !homeOK) {
+        SS16RemoveBackdrop();
+        return;
+    }
+    NSString *lockPath = lockOK ? [prefs layerPathForIndex:0 scene:SS16SceneTargetLock] : nil;
+    NSString *homePath = homeOK ? [prefs layerPathForIndex:0 scene:SS16SceneTargetHome] : nil;
+    UIWindow *wallpaperWindow = nil;
+    UIView *homeWindow = nil;
+    for (UIWindow *win in windows) {
+        NSString *cls = NSStringFromClass([win class]);
+        if ([cls isEqualToString:@"_SBWallpaperSecureWindow"]) wallpaperWindow = win;
+        else if ([cls isEqualToString:@"SBHomeScreenWindow"]) homeWindow = win;
+    }
+    if (!homeWindow) homeWindow = SS16HomeScreenHost(windows);
+
+    BOOL homeShowing = SS16HomeWindowVisible();
+    // Lock background while the lock screen / CoverSheet is up; once the
+    // unlock animation has finished (or when only Home layers exist) prefer
+    // the Home scene background, falling back to the lock background.
+    BOOL showHomeBg = homeShowing && (SS16CoverSheetCompletelyGone() || lockPath.length == 0);
+    NSString *activePath = showHomeBg
+        ? (homePath ?: lockPath)
+        : (lockPath ?: (homeShowing ? homePath : nil));
+
+    // 1. Replace the system wallpaper inside the system wallpaper window.
+    if (wallpaperWindow && activePath.length > 0) {
+        SS16SuppressSystemWallpaper(wallpaperWindow);
+        SS16SyncBackdropView(wallpaperWindow, &gSS16WallBackdropView, &gSS16WallBackdropHost,
+                             &gSS16WallBackdropPath, activePath, NO);
+    } else {
+        SS16RemoveBackdropView(&gSS16WallBackdropView, &gSS16WallBackdropHost, &gSS16WallBackdropPath);
+        if (wallpaperWindow) SS16RestoreSuppressedWallpaper();
+    }
+
+    // 2. Safety net at the bottom of the Home screen window (behind icons and
+    //    behind the Home parallax overlay) for moments when the wallpaper
+    //    window itself is hidden or transitioning.
+    if (homeWindow) {
+        SS16SyncBackdropView(homeWindow, &gSS16HomeBackdropView, &gSS16HomeBackdropHost,
+                             &gSS16HomeBackdropPath, activePath, YES);
+    }
+}
+
 static void SS16SyncHomeOverlay(NSArray<UIWindow *> *windows) {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
     if (!prefs.enabled || ![prefs hasValidLayersForScene:SS16SceneTargetHome]) {
         SS16RemoveOverlay(&gSS16HomeView, &gSS16HomeHostView, &gSS16HiddenHomeWallpaper);
         return;
     }
-    UIView *host = SS16HomeScreenHost(windows);
-    BOOL unlocked = !SS16IsLocked() || SS16HomeWindowVisible();
+    // The Home screen window is hidden while locked and while an app is in the
+    // foreground, but it is still the view that will show the Home layers.
+    // Mount/update the overlay even then so applying from inside the App takes
+    // effect the moment the user returns to the Home screen.
+    UIView *host = nil;
+    for (UIWindow *win in windows) {
+        if ([NSStringFromClass([win class]) isEqualToString:@"SBHomeScreenWindow"]) {
+            host = win;
+            break;
+        }
+    }
+    if (!host) host = SS16HomeScreenHost(windows);
+    if (!host) return;
+    BOOL unlocked = SS16HomeWindowVisible() || !SS16IsLocked();
     SS16InstallOverlay(host, unlocked, YES, &gSS16HomeView, &gSS16HomeHostView, &gSS16HiddenHomeWallpaper);
 }
 
@@ -285,106 +482,194 @@ static void SS16Cleanup(void) {
     SS16CleanupLock();
     if (gSS16HomeView) SS16TweakLog(@"cleanup: home overlay removed");
     SS16RemoveOverlay(&gSS16HomeView, &gSS16HomeHostView, &gSS16HiddenHomeWallpaper);
+    SS16RemoveBackdrop();
+}
+
+// Actually remove the lock overlay and hand over to the Home screen layers.
+// The backdrop in the Home window already shows the lock background image,
+// so removing the overlay can never expose the system's original wallpaper.
+static void SS16FinishUnlockCleanup(NSString *reason) {
+    if (gSS16UnlockTimer) {
+        [gSS16UnlockTimer invalidate];
+        gSS16UnlockTimer = nil;
+    }
+    gSS16LockSettled = NO;
+    gSS16UnlockInProgress = YES;
+    gSS16UnlockFadeStart = 0;
+    gSS16UnlockFadeDone = NO;
+    SS16TweakLog(@"unlock committed (%@) -> overlay removed", reason);
+    SS16CleanupLock();
+    SS16SyncHomeOverlay([UIApplication sharedApplication].windows);
+    SS16SyncBackdrop([UIApplication sharedApplication].windows);
+    gSS16LastSignature = nil;
+    // The CoverSheet takes a few more frames to fully leave the screen after
+    // the fade; drop the backdrop from the wallpaper window once it has so the
+    // system Home wallpaper is visible again (underneath the Home overlay).
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        NSArray<UIWindow *> *wins = [UIApplication sharedApplication].windows;
+        SS16SyncHomeOverlay(wins);
+        SS16SyncBackdrop(wins);
+    });
 }
 
 static void SS16MarkUnlock(NSString *reason) {
-    if (gSS16UnlockFadeTimer) {
-        [gSS16UnlockFadeTimer invalidate];
-        gSS16UnlockFadeTimer = nil;
-    }
-    // On iOS 16.2 SBLockScreenManager.isLocked stays YES for most of the
-    // unlock animation. The Home window becoming visible is the reliable
-    // signal that we are NOT still on the lock screen.
     if (SS16IsLocked() && !SS16HomeWindowVisible()) {
-        // Fade finished while still locked (lock-in animation false positive):
-        // restore the overlay instead of leaving the system wallpaper exposed.
+        // Unlock finished while still locked (lock-in false positive): restore
+        // the overlay instead of leaving the lock scene torn down.
+        if (gSS16UnlockTimer) {
+            [gSS16UnlockTimer invalidate];
+            gSS16UnlockTimer = nil;
+        }
         gSS16UnlockInProgress = NO;
         gSS16LockSettled = NO;
         if (gSS16LockView) {
             gSS16LockView.alpha = 1.0;
+            gSS16LockView.hidden = NO;
             [gSS16LockView startMotion];
         }
-        SS16TweakLog(@"fade aborted (%@): still locked, overlay restored", reason);
+        SS16TweakLog(@"unlock aborted (%@): still locked, overlay restored", reason);
         SS16ScanAndInstall();
         return;
     }
-    gSS16LockSettled = NO;
-    if (!gSS16UnlockInProgress) {
+    if (!SS16CoverSheetCompletelyGone()) {
+        // Keep the lock scene opaque here. The monitor below fades it out
+        // smoothly in sync with the Home screen appearing; snapping alpha to 0
+        // from a notification arrives mid-swipe and reads as a blink.
+        if (gSS16LockView) [gSS16LockView stopMotion];
+        gSS16LockSettled = NO;
         gSS16UnlockInProgress = YES;
-        SS16TweakLog(@"unlock detected (%@) -> lock overlay removed, re-install blocked", reason);
+        NSArray<UIWindow *> *wins = [UIApplication sharedApplication].windows;
+        SS16SyncHomeOverlay(wins);
+        SS16SyncBackdrop(wins);
+        SS16EnsureUnlockMonitor();
+        return;
     }
-    SS16CleanupLock();
-    SS16SyncHomeOverlay([UIApplication sharedApplication].windows);
-    gSS16LastSignature = nil;
+    SS16FinishUnlockCleanup(reason);
 }
 
-// On unlock, crossfade our overlay out over ~0.38s instead of removing it
-// instantly. Removing it on the first frame of the swipe exposed the static
-// system wallpaper mid-gesture ("jump to original wallpaper"). Keeping it
-// opaque until dismissal finished caused the opposite ~1s linger. A short
-// smoothstep fade hands off cleanly to the Home screen in both cases.
+// Watch an unlock transition frame by frame. The lock overlay stays fully
+// opaque while the swipe starts, then cross-fades out (ease-out, ~0.26s) once
+// the Home screen is actually taking over. The Home scene's own overlay is
+// made visible underneath first, so the hand-over goes lock scene -> home
+// scene directly (or -> lock background backdrop when no Home scene is set).
+// The teardown + unhiding of the system lock wallpaper still waits until the
+// CoverSheet is off screen. If the swipe bounces back, the overlay returns.
+static void SS16EnsureUnlockMonitor(void) {
+    if (gSS16UnlockTimer) return;
+    gSS16UnlockStart = CFAbsoluteTimeGetCurrent();
+    gSS16UnlockFadeStart = 0;
+    gSS16UnlockFadeDone = NO;
+    gSS16UnlockTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0
+                                                       repeats:YES
+                                                         block:^(NSTimer *timer) {
+        if (!gSS16LockView) {
+            [timer invalidate];
+            gSS16UnlockTimer = nil;
+            return;
+        }
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        double t = now - gSS16UnlockStart;
+        BOOL homeVisible = SS16HomeWindowVisible();
+        BOOL locked = SS16IsLocked();
+        BOOL sheetGone = SS16CoverSheetCompletelyGone();
+        BOOL unlocked = homeVisible || !locked;
+        if (!unlocked) {
+            // Home screen went away again before the fade committed (the swipe
+            // bounced back): restore the lock scene opacity right away.
+            if (gSS16UnlockFadeStart > 0) {
+                gSS16UnlockFadeStart = 0;
+                gSS16LockView.alpha = 1.0;
+            }
+            // Swipe released early / bounced back: bring the overlay fully back.
+            if (t > 0.8 && locked && !homeVisible && !sheetGone && !SS16CoverSheetDismissed()) {
+                [timer invalidate];
+                gSS16UnlockTimer = nil;
+                gSS16UnlockInProgress = NO;
+                gSS16LockSettled = NO;
+                gSS16UnlockFadeDone = NO;
+                gSS16UnlockFadeStart = 0;
+                gSS16LockView.alpha = 1.0;
+                gSS16LockView.hidden = NO;
+                [gSS16LockView startMotion];
+                SS16TweakLog(@"unlock transition cancelled (still locked)");
+                SS16ScanAndInstall();
+                return;
+            }
+            if (t > 1.8) {
+                [timer invalidate];
+                gSS16UnlockTimer = nil;
+                gSS16UnlockInProgress = NO;
+                return;
+            }
+            return;
+        }
+        // Device is unlocking. On the first unlocked frame make sure the
+        // replacement content behind the lock overlay is already mounted:
+        // the Home scene overlay (with the Home layers) sits above the lock
+        // background backdrop in the Home window.
+        if (gSS16UnlockFadeStart <= 0) {
+            NSArray<UIWindow *> *wins = [UIApplication sharedApplication].windows;
+            SS16SyncHomeOverlay(wins);
+            SS16SyncBackdrop(wins);
+            gSS16UnlockFadeStart = now;
+        }
+        // Smooth ease-out cross-fade of the lock scene (0.26s) instead of an
+        // abrupt disappearance.
+        const double kFadeDuration = 0.26;
+        double ft = now - gSS16UnlockFadeStart;
+        if (ft < kFadeDuration) {
+            double p = ft / kFadeDuration;
+            double eased = 1.0 - (1.0 - p) * (1.0 - p);
+            gSS16LockView.alpha = (CGFloat)(1.0 - eased);
+            return;
+        }
+        gSS16LockView.alpha = 0.0;
+        SS16FinishUnlockCleanup(@"cross-fade done");
+    }];
+}
+
+// Only on a genuine unlock. During lock-in, gSS16LockSettled is NO (the
+// Home window is still visible / CoverSheet still fading in), so the same
+// window changes can never remove our overlay.
 static void SS16BeginUnlock(NSString *reason) {
-    // Only fade on a genuine unlock. During lock-in, gSS16LockSettled is NO
-    // (the Home window is still visible / CoverSheet is still fading in), so
-    // the very same window changes cannot remove our overlay. Once a stable
-    // locked presentation has been established, CoverSheet dismissal hooks
-    // or the Home window becoming visible are authoritative unlock signals
-    // even while SBLockScreenManager.isLocked is still YES.
     BOOL homeVisible = SS16HomeWindowVisible();
     BOOL locked = SS16IsLocked();
-    BOOL realDismissal = gSS16LockSettled && (homeVisible || SS16CoverSheetDismissed());
-    if (locked && !realDismissal) {
-        if (gSS16UnlockFadeTimer && !homeVisible) {
-            SS16CancelUnlockFade();
-            gSS16UnlockInProgress = NO;
-            SS16TweakLog(@"still locked -> unlock fade aborted, overlay restored");
-            if (gSS16LockView && SS16Preferences.sharedInstance.enabled) {
-                [gSS16LockView startMotion];
-            }
-        }
+    BOOL explicitUnlock = !locked;
+    BOOL settledDismissal = gSS16LockSettled && (homeVisible || SS16CoverSheetDismissed());
+    if (!explicitUnlock && !settledDismissal) {
         return;
     }
     gSS16LockSettled = NO;
-    if (!gSS16UnlockInProgress) {
-        gSS16UnlockInProgress = YES;
-        SS16TweakLog(@"unlock begin (%@) -> fade lock overlay with CoverSheet", reason);
-    }
     if (!gSS16LockView) {
-        SS16CleanupLock();
-        SS16SyncHomeOverlay([UIApplication sharedApplication].windows);
+        SS16FinishUnlockCleanup(reason);
         return;
     }
-    [gSS16LockView stopMotion];
-    if (!gSS16UnlockFadeTimer) {
-        gSS16UnlockFadeStart = CFAbsoluteTimeGetCurrent();
-        gSS16UnlockFadeTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0
-                                                                repeats:YES
-                                                                  block:^(NSTimer *timer) {
-            if (!gSS16LockView) {
-                [timer invalidate];
-                gSS16UnlockFadeTimer = nil;
-                return;
-            }
-            double elapsed = CFAbsoluteTimeGetCurrent() - gSS16UnlockFadeStart;
-            double p = MIN(1.0, MAX(0.0, elapsed / 0.18));
-            double eased = p * p * (3.0 - 2.0 * p);
-            gSS16LockView.alpha = (CGFloat)(1.0 - eased);
-            if (p >= 1.0) {
-                [timer invalidate];
-                gSS16UnlockFadeTimer = nil;
-                SS16MarkUnlock(@"fade complete");
-            }
-        }];
+    if (!gSS16UnlockInProgress) {
+        gSS16UnlockInProgress = YES;
+        gSS16UnlockFadeDone = NO;
+        SS16TweakLog(@"unlock begin (%@) -> fade out lock scene", reason);
     }
+    [gSS16LockView stopMotion];
+    // Make sure the replacement content is already mounted in the Home window
+    // before the lock overlay fades away: the Home scene overlay (when set)
+    // sits above the lock background backdrop.
+    NSArray<UIWindow *> *wins = [UIApplication sharedApplication].windows;
+    SS16SyncHomeOverlay(wins);
+    SS16SyncBackdrop(wins);
+    SS16EnsureUnlockMonitor();
 }
 
 static void SS16CancelUnlockFade(void) {
-    if (gSS16UnlockFadeTimer) {
-        [gSS16UnlockFadeTimer invalidate];
-        gSS16UnlockFadeTimer = nil;
-        gSS16LockView.alpha = 1.0;
-        SS16TweakLog(@"unlock fade cancelled (still locked)");
+    if (gSS16UnlockTimer) {
+        [gSS16UnlockTimer invalidate];
+        gSS16UnlockTimer = nil;
+        if (gSS16LockView) gSS16LockView.alpha = 1.0;
+        SS16TweakLog(@"unlock transition cancelled");
     }
+    gSS16UnlockInProgress = NO;
+    gSS16UnlockFadeStart = 0;
+    gSS16UnlockFadeDone = NO;
 }
 
 // Walk the responder chain of a view to find its owning view controller.
@@ -438,7 +723,9 @@ static void SS16ScanAndInstall(void) {
     }
     SS16UpdateLockSettled();
     NSArray<UIWindow *> *windows = [UIApplication sharedApplication].windows;
-    // Home wallpaper is independent of the lock-screen unlock fade latch.
+    // Home wallpaper replacement + overlay are independent of the lock-screen
+    // unlock fade latch.
+    SS16SyncBackdrop(windows);
     SS16SyncHomeOverlay(windows);
     if (gSS16UnlockInProgress) return;
     NSMutableArray<UIViewController *> *controllers = [NSMutableArray array];
@@ -486,6 +773,7 @@ static void SS16ScanAndInstall(void) {
     } else {
         SS16CleanupLock();
     }
+    SS16SyncBackdrop(windows);
     SS16SyncHomeOverlay(windows);
     (void)homeWindowVisible;
 }
@@ -501,6 +789,9 @@ static void SS16PrefsCallback(CFNotificationCenterRef center,
         // A committed draft may replace the image files of an existing overlay.
         [gSS16LockView reloadLayers];
         [gSS16HomeView reloadLayers];
+        // Drop cached backdrop images so a committed draft is picked up.
+        gSS16WallBackdropPath = nil;
+        gSS16HomeBackdropPath = nil;
         SS16ScanAndInstall();
     });
 }
@@ -536,13 +827,21 @@ static void SS16LockStateCallback(CFNotificationCenterRef center,
         if (!locked || homeVisible || gSS16UnlockInProgress) {
             SS16BeginUnlock(@"lockstate");
         } else {
-            // Still locked: any earlier unlock signal was a lock-in animation
-            // false positive or a cancelled swipe. Restore the overlay and
-            // clear the latch so the plugin never disappears after locking.
+            // Still locked. If an unlock monitor is running (swipe in
+            // progress), let it decide whether the swipe completes or bounces
+            // back; cancelling here would restore the wallpaper mid-swipe.
+            if (gSS16UnlockTimer) return;
+            // Any earlier unlock signal was a lock-in animation false positive
+            // or a cancelled swipe. Restore the overlay and clear the latch so
+            // the plugin never disappears after locking.
             SS16CancelUnlockFade();
             gSS16UnlockInProgress = NO;
-            if (gSS16LockView && SS16Preferences.sharedInstance.enabled) {
-                [gSS16LockView startMotion];
+            if (gSS16LockView) {
+                gSS16LockView.alpha = 1.0;
+                gSS16LockView.hidden = NO;
+                if (SS16Preferences.sharedInstance.enabled) {
+                    [gSS16LockView startMotion];
+                }
             }
             SS16TweakLog(@"still locked -> overlay restored, re-install unblocked");
             SS16ScanAndInstall();
@@ -561,6 +860,13 @@ static void SS16LockCompleteCallback(CFNotificationCenterRef center,
         BOOL locked = SS16IsLocked();
         BOOL homeVisible = SS16HomeWindowVisible();
         if (locked && !homeVisible) {
+            // Do not cancel an in-flight unlock transition: lockcomplete also
+            // fires around unlock on iOS 16.2. Let the monitor finish or
+            // cancel on its own.
+            if (gSS16UnlockTimer) {
+                SS16TweakLog(@"lockcomplete during unlock transition -> monitor keeps running");
+                return;
+            }
             SS16CancelUnlockFade();
             gSS16UnlockInProgress = NO;
             SS16TweakLog(@"lockcomplete (locked) -> re-install unblocked");
@@ -582,6 +888,20 @@ static IMP origCoverWillDisappear = NULL;
 static IMP origCSCoverWillDisappear = NULL;
 static IMP origViewDidLayoutSubviews = NULL;
 static IMP origDealloc = NULL;
+static IMP origHomeWillAppear = NULL;
+static IMP origHomeDidAppear = NULL;
+
+static void SS16HookHomeWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (origHomeWillAppear) ((void (*)(id, SEL, BOOL))origHomeWillAppear)(self, _cmd, animated);
+    // Returning to the Home screen from an app: make sure the Home scene
+    // overlay exists even if no lock/unlock cycle happened since applying.
+    SS16ScanAndInstall();
+}
+
+static void SS16HookHomeDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (origHomeDidAppear) ((void (*)(id, SEL, BOOL))origHomeDidAppear)(self, _cmd, animated);
+    SS16ScanAndInstall();
+}
 
 static void SS16HookViewDidLoad(id self, SEL _cmd) {
     if (origViewDidLoad) ((void (*)(id, SEL))origViewDidLoad)(self, _cmd);
@@ -616,7 +936,11 @@ static void SS16HookViewDidLayoutSubviews(id self, SEL _cmd) {
 }
 
 static void SS16HookDealloc(id self, SEL _cmd) {
-    SS16CleanupLock();
+    // While the CoverSheet is still on screen during an unlock swipe, tearing
+    // the overlay down here would unhide the system wallpaper mid-animation.
+    if (!gSS16UnlockInProgress || SS16CoverSheetCompletelyGone()) {
+        SS16CleanupLock();
+    }
     if (origDealloc) ((void (*)(id, SEL))origDealloc)(self, _cmd);
 }
 
@@ -657,6 +981,13 @@ static void SS16InstallHooks(void) {
     Class csCoverCls = objc_getClass("CSCoverSheetViewController");
     if (csCoverCls) {
         SS16ReplaceMethod(csCoverCls, @selector(viewWillDisappear:), (IMP)SS16HookCSCoverWillDisappear, &origCSCoverWillDisappear);
+    }
+    Class homeCls = objc_getClass("SBHomeScreenViewController");
+    if (homeCls) {
+        SS16ReplaceMethod(homeCls, @selector(viewWillAppear:), (IMP)SS16HookHomeWillAppear, &origHomeWillAppear);
+        SS16ReplaceMethod(homeCls, @selector(viewDidAppear:), (IMP)SS16HookHomeDidAppear, &origHomeDidAppear);
+    } else {
+        SS16TweakLog(@"SBHomeScreenViewController not registered yet");
     }
     [SS16Preferences.sharedInstance reload];
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
