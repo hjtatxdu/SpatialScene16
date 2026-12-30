@@ -26,6 +26,10 @@ static NSArray<NSString *> *SS16WallpaperFiles(void) {
              @"OriginalLockBackgrounddark.cpbitmap"];
 }
 
+static CGFloat SS16ClampValue(CGFloat v, CGFloat low, CGFloat high) {
+    return MAX(low, MIN(high, v));
+}
+
 @interface SS16Preferences ()
 @property (nonatomic, strong) NSMutableDictionary *dictionary;
 - (void)ss16_migrateLegacyLayers;
@@ -65,20 +69,130 @@ static NSArray<NSString *> *SS16WallpaperFiles(void) {
         // enables any scene that has valid layers, so both default to YES.
         _applyToLockScreen = [self ss16_boolForKey:@"applyToLockScreen" default:YES];
         _applyToHomeScreen = [self ss16_boolForKey:@"applyToHomeScreen" default:YES];
-        _parallaxStrength = [self ss16_numberForKey:@"parallaxStrength" default:22.0];
-        _tiltAngle = [self ss16_numberForKey:@"tiltAngle" default:4.0];
         _backgroundBlur = [self ss16_numberForKey:@"backgroundBlur" default:8.0];
-        _deadZone = [self ss16_numberForKey:@"deadZone" default:0.04];
-        _smoothing = [self ss16_numberForKey:@"smoothing" default:0.22];
-        // Calibration: the pose the user calls "60 degrees from horizontal"
-        // corresponds to ~40 degrees of raw accelerometer tilt, so the near
-        // and far layers coincide at 40 degrees of sensor tilt. Exposed as a
-        // slider so the exact alignment point can be fine-tuned in the App.
-        _alignTiltDeg = [self ss16_numberForKey:@"alignTiltDeg" default:40.0];
-        _pauseWhenScreenOff = [self ss16_boolForKey:@"pauseWhenScreenOff" default:YES];
+        _tiltAngle = [self ss16_numberForKey:@"tiltAngle" default:4.0];
         NSInteger editScene = (NSInteger)[self ss16_numberForKey:@"activeEditScene" default:0];
         _activeEditScene = (editScene == SS16SceneTargetHome) ? SS16SceneTargetHome : SS16SceneTargetLock;
+        _pauseWhenScreenOff = [self ss16_boolForKey:@"pauseWhenScreenOff" default:YES];
     }
+}
+
+#pragma mark - Per-scene effect parameters
+
+- (NSString *)ss16_sceneKey:(NSString *)base forScene:(SS16SceneTarget)scene {
+    return [NSString stringWithFormat:@"%@_%@", base, scene == SS16SceneTargetHome ? @"home" : @"lock"];
+}
+
+// Scene-specific value; falls back to the 1.2.5 global key (so upgrading users
+// keep their tuned values for both scenes), then to the built-in default.
+- (CGFloat)ss16_sceneNumberForKey:(NSString *)base
+                           scene:(SS16SceneTarget)scene
+                        fallback:(CGFloat)fallback {
+    @synchronized (self) {
+        id value = _dictionary[[self ss16_sceneKey:base forScene:scene]];
+        if (value) return [value doubleValue];
+        id legacy = _dictionary[base];
+        if (legacy) return [legacy doubleValue];
+        return fallback;
+    }
+}
+
+- (void)ss16_setSceneNumber:(CGFloat)value forKey:(NSString *)base scene:(SS16SceneTarget)scene {
+    @synchronized (self) {
+        _dictionary[[self ss16_sceneKey:base forScene:scene]] = @(value);
+    }
+}
+
+- (CGFloat)parallaxStrengthForScene:(SS16SceneTarget)scene {
+    return SS16ClampValue([self ss16_sceneNumberForKey:@"parallaxStrength" scene:scene fallback:22.0], 0.0, 60.0);
+}
+
+- (void)setParallaxStrength:(CGFloat)value forScene:(SS16SceneTarget)scene {
+    [self ss16_setSceneNumber:SS16ClampValue(value, 0.0, 60.0) forKey:@"parallaxStrength" scene:scene];
+}
+
+- (CGFloat)smoothingForScene:(SS16SceneTarget)scene {
+    return SS16ClampValue([self ss16_sceneNumberForKey:@"smoothing" scene:scene fallback:0.22], 0.05, 1.0);
+}
+
+- (void)setSmoothing:(CGFloat)value forScene:(SS16SceneTarget)scene {
+    [self ss16_setSceneNumber:SS16ClampValue(value, 0.05, 1.0) forKey:@"smoothing" scene:scene];
+}
+
+- (CGFloat)alignTiltDegForScene:(SS16SceneTarget)scene {
+    return SS16ClampValue([self ss16_sceneNumberForKey:@"alignTiltDeg" scene:scene fallback:40.0], 15.0, 80.0);
+}
+
+- (void)setAlignTiltDeg:(CGFloat)value forScene:(SS16SceneTarget)scene {
+    [self ss16_setSceneNumber:SS16ClampValue(value, 15.0, 80.0) forKey:@"alignTiltDeg" scene:scene];
+}
+
+- (CGFloat)deadZoneForScene:(SS16SceneTarget)scene {
+    return SS16ClampValue([self ss16_sceneNumberForKey:@"deadZone" scene:scene fallback:0.04], 0.0, 0.15);
+}
+
+- (void)setDeadZone:(CGFloat)value forScene:(SS16SceneTarget)scene {
+    [self ss16_setSceneNumber:SS16ClampValue(value, 0.0, 0.15) forKey:@"deadZone" scene:scene];
+}
+
+- (CGPoint)foregroundOffsetForScene:(SS16SceneTarget)scene {
+    CGFloat x = [self ss16_sceneNumberForKey:@"fgOffsetX" scene:scene fallback:0.0];
+    CGFloat y = [self ss16_sceneNumberForKey:@"fgOffsetY" scene:scene fallback:0.0];
+    return CGPointMake(SS16ClampValue(x, -240.0, 240.0), SS16ClampValue(y, -240.0, 240.0));
+}
+
+- (void)setForegroundOffset:(CGPoint)offset forScene:(SS16SceneTarget)scene {
+    [self ss16_setSceneNumber:SS16ClampValue(offset.x, -240.0, 240.0) forKey:@"fgOffsetX" scene:scene];
+    [self ss16_setSceneNumber:SS16ClampValue(offset.y, -240.0, 240.0) forKey:@"fgOffsetY" scene:scene];
+}
+
+- (CGFloat)foregroundScaleForScene:(SS16SceneTarget)scene {
+    return SS16ClampValue([self ss16_sceneNumberForKey:@"fgScale" scene:scene fallback:1.0], 0.5, 2.0);
+}
+
+- (void)setForegroundScale:(CGFloat)value forScene:(SS16SceneTarget)scene {
+    [self ss16_setSceneNumber:SS16ClampValue(value, 0.5, 2.0) forKey:@"fgScale" scene:scene];
+}
+
+- (CGFloat)backgroundScaleForScene:(SS16SceneTarget)scene {
+    return SS16ClampValue([self ss16_sceneNumberForKey:@"bgScale" scene:scene fallback:1.0], 0.7, 1.8);
+}
+
+- (void)setBackgroundScale:(CGFloat)value forScene:(SS16SceneTarget)scene {
+    [self ss16_setSceneNumber:SS16ClampValue(value, 0.7, 1.8) forKey:@"bgScale" scene:scene];
+}
+
+// Legacy global accessors operate on the scene currently being edited.
+- (CGFloat)parallaxStrength {
+    return [self parallaxStrengthForScene:self.activeEditScene];
+}
+
+- (void)setParallaxStrength:(CGFloat)value {
+    [self setParallaxStrength:value forScene:self.activeEditScene];
+}
+
+- (CGFloat)smoothing {
+    return [self smoothingForScene:self.activeEditScene];
+}
+
+- (void)setSmoothing:(CGFloat)value {
+    [self setSmoothing:value forScene:self.activeEditScene];
+}
+
+- (CGFloat)alignTiltDeg {
+    return [self alignTiltDegForScene:self.activeEditScene];
+}
+
+- (void)setAlignTiltDeg:(CGFloat)value {
+    [self setAlignTiltDeg:value forScene:self.activeEditScene];
+}
+
+- (CGFloat)deadZone {
+    return [self deadZoneForScene:self.activeEditScene];
+}
+
+- (void)setDeadZone:(CGFloat)value {
+    [self setDeadZone:value forScene:self.activeEditScene];
 }
 
 - (BOOL)ss16_boolForKey:(NSString *)key default:(BOOL)fallback {
@@ -96,14 +210,12 @@ static NSArray<NSString *> *SS16WallpaperFiles(void) {
         _dictionary[@"enabled"] = @(_enabled);
         _dictionary[@"applyToLockScreen"] = @(_applyToLockScreen);
         _dictionary[@"applyToHomeScreen"] = @(_applyToHomeScreen);
-        _dictionary[@"parallaxStrength"] = @(_parallaxStrength);
         _dictionary[@"tiltAngle"] = @(_tiltAngle);
         _dictionary[@"backgroundBlur"] = @(_backgroundBlur);
-        _dictionary[@"deadZone"] = @(_deadZone);
-        _dictionary[@"smoothing"] = @(_smoothing);
-        _dictionary[@"alignTiltDeg"] = @(_alignTiltDeg);
         _dictionary[@"pauseWhenScreenOff"] = @(_pauseWhenScreenOff);
         _dictionary[@"activeEditScene"] = @(_activeEditScene);
+        // Per-scene effect parameters and foreground offsets are written by
+        // their setters directly into _dictionary (keys *_lock / *_home).
         [_dictionary writeToFile:SS16PrefsPath atomically:YES];
     }
 }

@@ -65,6 +65,10 @@ static CGFloat SS16ApplyDeadZone(CGFloat value, CGFloat dead) {
 @property (nonatomic, assign) CGFloat smoothPitch;
 @property (nonatomic, assign) CGFloat lastNX;
 @property (nonatomic, assign) CGFloat lastNY;
+@property (nonatomic, assign) CGPoint lastForegroundOffset;
+@property (nonatomic, assign) CGFloat lastForegroundScale;
+@property (nonatomic, assign) CGFloat lastBackgroundScale;
+@property (nonatomic, assign) CGFloat lastAppliedStrength;
 @property (nonatomic, assign) CFAbsoluteTime lastMotionLogTime;
 @property (nonatomic, assign) CGPoint hostBaseCenter;
 @property (nonatomic, assign) CGAffineTransform hostBaseTransform;
@@ -73,6 +77,7 @@ static CGFloat SS16ApplyDeadZone(CGFloat value, CGFloat dead) {
 @property (nonatomic, copy) NSString *hostChainBase;
 @property (nonatomic, copy) NSString *lastHostChainSig;
 @property (nonatomic, assign) NSInteger stableHostFrames;
+- (void)ss16_applyTransformsWithNx:(CGFloat)nx ny:(CGFloat)ny;
 @end
 
 @implementation SS16ParallaxView
@@ -146,6 +151,10 @@ static CGFloat SS16ApplyDeadZone(CGFloat value, CGFloat dead) {
         }
         _lastNX = 999.0;
         _lastNY = 999.0;
+        _lastForegroundOffset = CGPointMake(999.0, 999.0);
+        _lastForegroundScale = 999.0;
+        _lastBackgroundScale = 999.0;
+        _lastAppliedStrength = -1.0;
         [self reloadLayers];
 
         [[NSNotificationCenter defaultCenter] addObserver:self
@@ -240,8 +249,13 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
     self.stageLayer.position = CGPointMake(CGRectGetMidX(self.layer.bounds),
                                            CGRectGetMidY(self.layer.bounds));
     // Static overscanned background fills any few points exposed at the edges
-    // when the main background layer shifts during parallax.
-    self.bleedLayer.frame = CGRectMake(-w * 0.06, -h * 0.06, w * 1.12, h * 1.12);
+    // when the main background layer shifts during parallax. It follows the
+    // user's background size so shrinking the background never leaves a
+    // differently-sized copy peeking out behind it.
+    CGFloat bgScale = [SS16Preferences.sharedInstance backgroundScaleForScene:self.sceneTarget];
+    CGFloat bleedW = w * 1.12 * bgScale;
+    CGFloat bleedH = h * 1.12 * bgScale;
+    self.bleedLayer.frame = CGRectMake((w - bleedW) / 2.0, (h - bleedH) / 2.0, bleedW, bleedH);
     self.bleedLayer.contentsGravity = kCAGravityResizeAspectFill;
     self.bleedLayer.contentsScale = UIScreen.mainScreen.scale;
     SS16ApplyImageGeometry(self.farLayer, w, h);
@@ -264,6 +278,38 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
     self.midLayer.hidden = (mid == nil);
     self.nearLayer.hidden = (near == nil);
     [self ss16_layoutLayers];
+    // Force the next display-link tick to commit the current parallax and
+    // foreground offset for the (possibly new) layer set.
+    self.lastNX = 999.0;
+    self.lastNY = 999.0;
+    self.lastForegroundOffset = CGPointMake(999.0, 999.0);
+    self.lastForegroundScale = 999.0;
+    self.lastBackgroundScale = 999.0;
+    self.lastAppliedStrength = -1.0;
+}
+
+- (void)refreshFromPreferences {
+    [self reloadLayers];
+    // Outside the app preview the view may not have a running display link
+    // (e.g. hidden overlay); apply the static transform right away so the new
+    // parameters / foreground offset are in place when it becomes visible.
+    if (!self.previewMode) {
+        [self ss16_applyTransformsWithNx:0.0 ny:0.0];
+    }
+}
+
+- (void)refreshParameters {
+    // Re-layout so the bleed copy follows a changed background scale.
+    [self ss16_layoutLayers];
+    self.lastNX = 999.0;
+    self.lastNY = 999.0;
+    self.lastForegroundOffset = CGPointMake(999.0, 999.0);
+    self.lastForegroundScale = 999.0;
+    self.lastBackgroundScale = 999.0;
+    self.lastAppliedStrength = -1.0;
+    if (!self.previewMode && !self.displayLink) {
+        [self ss16_applyTransformsWithNx:0.0 ny:0.0];
+    }
 }
 
 - (BOOL)ss16_hasRenderableLayers {
@@ -385,7 +431,7 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
             fx /= fm; fy /= fm; fz /= fm;
             double tilt = atan2(fy, fz) * 180.0 / M_PI;
             double lean = atan2(fx, sqrt(fy * fy + fz * fz)) * 180.0 / M_PI;
-            CGFloat alignDeg = SS16Preferences.sharedInstance.alignTiltDeg;
+            CGFloat alignDeg = [SS16Preferences.sharedInstance alignTiltDegForScene:strongSelf.sceneTarget];
             if (alignDeg < 5.0 || alignDeg > 85.0) alignDeg = SS16AlignTiltDegDefault;
             strongSelf.rawGX = g.x;
             strongSelf.rawGY = g.y;
@@ -418,6 +464,10 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
     self.filtInitialized = NO;
     self.lastNX = 999.0;
     self.lastNY = 999.0;
+    self.lastForegroundOffset = CGPointMake(999.0, 999.0);
+    self.lastForegroundScale = 999.0;
+    self.lastBackgroundScale = 999.0;
+    self.lastAppliedStrength = -1.0;
     self.lastMotionLogTime = 0;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -472,69 +522,124 @@ static void SS16ApplyImageGeometry(CALayer *layer, CGFloat w, CGFloat h) {
         return;
     }
 
+    SS16SceneTarget scene = self.sceneTarget;
     // rawRoll / rawPitch are already normalized angles (1.0 = 22 deg from the
     // calibrated alignment pose). The dead zone is continuous (subtractive),
     // so it suppresses hand tremor without shifting the alignment point.
-    CGFloat dead = SS16Clamp(prefs.deadZone, 0.0, 0.2);
+    // Every parameter is read for this view's own scene (lock vs home) so the
+    // two scenes never interfere with each other.
+    CGFloat dead = SS16Clamp([prefs deadZoneForScene:scene], 0.0, 0.2);
     CGFloat roll = SS16ApplyDeadZone(self.rawRoll, dead);
     CGFloat pitch = SS16ApplyDeadZone(self.rawPitch, dead);
     roll = SS16Clamp(roll, -1.0, 1.0);
     pitch = SS16Clamp(pitch, -1.0, 1.0);
 
-    CGFloat alpha = SS16Clamp(prefs.smoothing, 0.05, 1.0);
+    CGFloat alpha = SS16Clamp([prefs smoothingForScene:scene], 0.05, 1.0);
     CGFloat dRoll = SS16Clamp((roll - self.smoothRoll) * alpha, -0.12, 0.12);
     CGFloat dPitch = SS16Clamp((pitch - self.smoothPitch) * alpha, -0.12, 0.12);
     self.smoothRoll += dRoll;
     self.smoothPitch += dPitch;
 
-    // Cap the normalized tilt and strength so extreme angles cannot push the
-    // layers past the 8% overscan margin and expose image edges.
+    // Cap the normalized tilt; horizontal excursion is additionally clamped
+    // to the overscan margin inside ss16_applyTransformsWithNx:ny: so high
+    // strength values (up to 60) can never expose the image edges.
     CGFloat nx = SS16Clamp(self.smoothRoll, -0.85, 0.85);
     CGFloat ny = SS16Clamp(self.smoothPitch, -0.85, 0.85);
-    CGFloat s = SS16Clamp(prefs.parallaxStrength, 0.0, 35.0);
-    CGFloat alignDeg = SS16Clamp(prefs.alignTiltDeg, 5.0, 85.0);
+    CGFloat s = SS16Clamp([prefs parallaxStrengthForScene:scene], 0.0, 60.0);
+    CGFloat alignDeg = SS16Clamp([prefs alignTiltDegForScene:scene], 5.0, 85.0);
+    CGPoint fgOffset = [prefs foregroundOffsetForScene:scene];
+    CGFloat fgScale = [prefs foregroundScaleForScene:scene];
+    CGFloat bgScale = [prefs backgroundScaleForScene:scene];
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - self.lastMotionLogTime > 4.0) {
         self.lastMotionLogTime = now;
-        SS16ViewLog([NSString stringWithFormat:@"motion tilt=%.1f lean=%.1f align=%.1f g=%.3f,%.3f,%.3f nx=%.3f ny=%.3f s=%.1f sm=%.2f preview=%d active=%d link=%d",
-                     self.tiltDeg, self.leanDeg, alignDeg,
+        SS16ViewLog([NSString stringWithFormat:@"motion scene=%ld tilt=%.1f lean=%.1f align=%.1f g=%.3f,%.3f,%.3f nx=%.3f ny=%.3f s=%.1f sm=%.2f off=%.1f,%.1f fgScale=%.2f bgScale=%.2f preview=%d active=%d link=%d",
+                     (long)scene, self.tiltDeg, self.leanDeg, alignDeg,
                      self.rawGX, self.rawGY, self.rawGZ, nx, ny, s, alpha,
-                     self.previewMode, self.motionManager.accelerometerActive, self.displayLink != nil]);
+                     fgOffset.x, fgOffset.y, fgScale, bgScale, self.previewMode,
+                     self.motionManager.accelerometerActive, self.displayLink != nil]);
     }
 
-    // Skip redundant layer commits when the phone is still.
-    if (fabs(nx - self.lastNX) < 0.0005 && fabs(ny - self.lastNY) < 0.0005) return;
+    // Skip redundant layer commits when the phone is still and no parameter
+    // (strength / foreground position) changed.
+    BOOL unchanged = fabs(nx - self.lastNX) < 0.0005 &&
+                     fabs(ny - self.lastNY) < 0.0005 &&
+                     fabs(s - self.lastAppliedStrength) < 0.01 &&
+                     fabs(fgOffset.x - self.lastForegroundOffset.x) < 0.01 &&
+                     fabs(fgOffset.y - self.lastForegroundOffset.y) < 0.01 &&
+                     fabs(fgScale - self.lastForegroundScale) < 0.001 &&
+                     fabs(bgScale - self.lastBackgroundScale) < 0.001;
+    if (unchanged) return;
     self.lastNX = nx;
     self.lastNY = ny;
+    self.lastForegroundOffset = fgOffset;
+    self.lastForegroundScale = fgScale;
+    self.lastBackgroundScale = bgScale;
+    self.lastAppliedStrength = s;
+    [self ss16_applyTransformsWithNx:nx ny:ny];
+}
+
+// Applies the parallax transform for the current scene's parameters.
+// nx / ny are the normalized tilt inputs (-.85...85).
+- (void)ss16_applyTransformsWithNx:(CGFloat)nx ny:(CGFloat)ny {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    SS16SceneTarget scene = self.sceneTarget;
+    CGFloat w = CGRectGetWidth(self.bounds);
+    CGFloat h = CGRectGetHeight(self.bounds);
+    if (w < 1.0 || h < 1.0) return;
+    CGFloat s = SS16Clamp([prefs parallaxStrengthForScene:scene], 0.0, 60.0);
+    CGPoint fgOffset = [prefs foregroundOffsetForScene:scene];
+    CGFloat fgScale = SS16Clamp([prefs foregroundScaleForScene:scene], 0.5, 2.0);
+    CGFloat bgScale = SS16Clamp([prefs backgroundScaleForScene:scene], 0.7, 1.8);
+    // Foreground offset is stored in reference points measured on a 430pt-wide
+    // screen; scale it to this view (preview is smaller than the real screen).
+    CGFloat refScale = w / 430.0;
 
     // Commit transforms with actions disabled so there is no implicit 0.25s
     // CAAnimation tail on any layer; movement follows the hand frame by frame.
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-
     // Pure 2D stage: no rotation and no extra scale so the foreground keeps
-    // its original size relative to the background; overscan already covers
-    // the parallax excursion.
+    // its original size relative to the background.
     self.stageLayer.affineTransform = CGAffineTransformIdentity;
 
-    // Apple Spatial Scene (iOS 26/27) "window" parallax: the foreground
-    // subject stays nearly anchored while the world behind it shifts by a
-    // larger amount in the opposite direction. Near 0.10*s (~1.9 pt) and far
-    // 0.38*s (~7.1 pt) at default strength stay comfortably inside the 8%
-    // overscan margin even at maximum tilt.
-    self.farLayer.affineTransform = CGAffineTransformMakeTranslation(-nx * s * 0.38, ny * s * 0.38);
+    // Keep the background shift inside the overscan margin left by the
+    // user's background size, so even the maximum strength (60) never exposes
+    // an image edge. The clamp scales with the view size, so the in-app
+    // preview matches the real screen proportionally.
+    CGFloat effectiveOverscan = SS16OverscanScale * bgScale;
+    CGFloat marginFactor = MAX(0.0, effectiveOverscan - 1.0);
+    CGFloat maxFarX = marginFactor * 0.5 * w * 0.94;
+    CGFloat maxFarY = marginFactor * 0.5 * h * 0.94;
+    CGFloat farX = SS16Clamp(-nx * s * 0.38, -maxFarX, maxFarX);
+    CGFloat farY = SS16Clamp(ny * s * 0.38, -maxFarY, maxFarY);
+    // Background size: scale around the view centre, then translate. The
+    // mid layer (auto depth mode) follows the background size as well.
+    CGAffineTransform bgTransform =
+        CGAffineTransformConcat(CGAffineTransformMakeScale(bgScale, bgScale),
+                                CGAffineTransformMakeTranslation(farX, farY));
+    self.farLayer.affineTransform = bgTransform;
     if (!self.midLayer.hidden) {
-        self.midLayer.affineTransform = CGAffineTransformMakeTranslation(-nx * s * 0.13, ny * s * 0.13);
+        CGFloat midX = SS16Clamp(-nx * s * 0.13, -maxFarX, maxFarX);
+        CGFloat midY = SS16Clamp(ny * s * 0.13, -maxFarY, maxFarY);
+        self.midLayer.affineTransform =
+            CGAffineTransformConcat(CGAffineTransformMakeScale(bgScale, bgScale),
+                                    CGAffineTransformMakeTranslation(midX, midY));
     }
-    // Very subtle perspective trapezoid on the foreground (yaw +/-2.5 deg,
-    // pitch +/-1.5 deg); depth planes remain thousands of points apart so the
-    // near layer can never be occluded by the background.
+    // Foreground: user-chosen size and base position offset plus a subtle
+    // parallax shift and perspective trapezoid (yaw +/-2.5 deg, pitch +/-1.5
+    // deg); depth planes remain thousands of points apart so the near layer
+    // can never be occluded by the background.
     CATransform3D nearT = CATransform3DIdentity;
     nearT.m34 = -1.0 / 420.0;
-    nearT = CATransform3DTranslate(nearT, nx * s * 0.10, -ny * s * 0.10, 0.0);
+    nearT = CATransform3DTranslate(nearT,
+                                   fgOffset.x * refScale + nx * s * 0.10,
+                                   fgOffset.y * refScale - ny * s * 0.10,
+                                   0.0);
     nearT = CATransform3DRotate(nearT, (CGFloat)(nx * 2.5 * M_PI / 180.0), 0.0, 1.0, 0.0);
     nearT = CATransform3DRotate(nearT, (CGFloat)(-ny * 1.5 * M_PI / 180.0), 1.0, 0.0, 0.0);
+    nearT = CATransform3DScale(nearT, fgScale, fgScale, 1.0);
     self.nearLayer.transform = nearT;
     [CATransaction commit];
 }

@@ -25,7 +25,9 @@ extern NSString *const SS16WallpaperBackupDir;
 @property (nonatomic, assign) BOOL enabled;
 @property (nonatomic, assign) BOOL applyToLockScreen;   // show parallax on the lock screen
 @property (nonatomic, assign) BOOL applyToHomeScreen;   // show parallax on the home screen
-@property (nonatomic, assign) CGFloat parallaxStrength; // max foreground shift in points, 0..40
+/// Legacy global accessors (mapped to activeEditScene). New code should use
+/// the per-scene accessors below so Lock and Home never interfere.
+@property (nonatomic, assign) CGFloat parallaxStrength; // max foreground shift in points, 0..60
 @property (nonatomic, assign) CGFloat tiltAngle;        // max 3D rotation in degrees, 0..6
 @property (nonatomic, assign) CGFloat backgroundBlur;   // blur radius for far layer, 0..30
 @property (nonatomic, assign) CGFloat deadZone;         // radians ignored around level, 0..0.15
@@ -36,6 +38,27 @@ extern NSString *const SS16WallpaperBackupDir;
 @property (nonatomic, assign) SS16SceneTarget activeEditScene;
 
 + (NSString *)sceneDisplayName:(SS16SceneTarget)scene;
+
+/// Per-scene effect parameters. Lock screen and Home screen keep separate
+/// values so adjusting one never changes the other.
+- (CGFloat)parallaxStrengthForScene:(SS16SceneTarget)scene;
+- (void)setParallaxStrength:(CGFloat)value forScene:(SS16SceneTarget)scene;
+- (CGFloat)smoothingForScene:(SS16SceneTarget)scene;
+- (void)setSmoothing:(CGFloat)value forScene:(SS16SceneTarget)scene;
+- (CGFloat)alignTiltDegForScene:(SS16SceneTarget)scene;
+- (void)setAlignTiltDeg:(CGFloat)value forScene:(SS16SceneTarget)scene;
+- (CGFloat)deadZoneForScene:(SS16SceneTarget)scene;
+- (void)setDeadZone:(CGFloat)value forScene:(SS16SceneTarget)scene;
+/// Foreground position offset in reference points (measured on a 430pt-wide
+/// screen; renderers scale it to their own view width). (0,0) = native alignment.
+- (CGPoint)foregroundOffsetForScene:(SS16SceneTarget)scene;
+- (void)setForegroundOffset:(CGPoint)offset forScene:(SS16SceneTarget)scene;
+/// Foreground / background size multipliers per scene (1.0 = default fit).
+/// Foreground range 0.5..2.0, background range 0.7..1.8.
+- (CGFloat)foregroundScaleForScene:(SS16SceneTarget)scene;
+- (void)setForegroundScale:(CGFloat)value forScene:(SS16SceneTarget)scene;
+- (CGFloat)backgroundScaleForScene:(SS16SceneTarget)scene;
+- (void)setBackgroundScale:(CGFloat)value forScene:(SS16SceneTarget)scene;
 
 /// Lock and Home screens keep completely separate layer sets, each with a
 /// staged draft directory. Generated images go to the draft first; only

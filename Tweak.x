@@ -786,9 +786,11 @@ static void SS16PrefsCallback(CFNotificationCenterRef center,
     dispatch_async(dispatch_get_main_queue(), ^{
         [SS16Preferences.sharedInstance reload];
         [[NSNotificationCenter defaultCenter] postNotificationName:SS16PrefsChangedNotification object:nil];
-        // A committed draft may replace the image files of an existing overlay.
-        [gSS16LockView reloadLayers];
-        [gSS16HomeView reloadLayers];
+        // A committed draft may replace the image files of an existing overlay,
+        // and per-scene strength / smoothing / alignment / dead zone /
+        // foreground position may have changed: re-apply on both overlays.
+        [gSS16LockView refreshFromPreferences];
+        [gSS16HomeView refreshFromPreferences];
         // Drop cached backdrop images so a committed draft is picked up.
         gSS16WallBackdropPath = nil;
         gSS16HomeBackdropPath = nil;

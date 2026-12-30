@@ -22,6 +22,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL useDraftLayers;
 
 - (void)reloadLayers;
+/// Reload layers from disk and re-apply the scene's parameters immediately
+/// (used after preferences / drafts changed).
+- (void)refreshFromPreferences;
+/// Parameters (strength, smoothing, alignment, dead zone, foreground offset)
+/// changed without touching the layer images: re-apply on the next tick.
+- (void)refreshParameters;
 - (void)startMotion;
 - (void)stopMotion;
 - (void)ss16_dumpState;

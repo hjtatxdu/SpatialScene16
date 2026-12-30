@@ -32,9 +32,10 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UISwitch *enableSwitch;
 @property (nonatomic, strong) UISegmentedControl *sceneSegment;
-@property (nonatomic, strong) UILabel *previewSubtitle;
+@property (nonatomic, strong) UISegmentedControl *paramsSceneSegment;
 @property (nonatomic, strong) UIButton *applyButton;
-@property (nonatomic, strong) SS16ParallaxView *previewView;
+@property (nonatomic, strong) SS16ParallaxView *lockPreviewView;
+@property (nonatomic, strong) SS16ParallaxView *homePreviewView;
 @property (nonatomic, strong) SS16ParallaxView *fullscreenPreviewView;
 @property (nonatomic, strong) UIImage *sourceImage;
 @property (nonatomic, strong) UIImage *pendingForeground;
@@ -42,24 +43,30 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 @property (nonatomic, strong) UIImage *manualForeground;
 @property (nonatomic, strong) UIImage *manualBackground;
 @property (nonatomic, assign) SS16PendingAssetType pendingType;
+@property (nonatomic, assign) CGPoint dragStartOffset;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UILabel *> *valueLabels;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, UISlider *> *sliders;
+@property (nonatomic, strong) UIView *pinnedPreviewCard;
+@property (nonatomic, assign) CGFloat pinnedPreviewHeight;
 @end
 
 @implementation SS16RootViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"空间场景壁纸";
+    self.title = @"空间壁纸";
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.elements = [NSMutableArray array];
     self.valueLabels = [NSMutableDictionary dictionary];
+    self.sliders = [NSMutableDictionary dictionary];
 
-    self.scrollView = [[UIScrollView alloc] initWithFrame:self.view.bounds];
-    self.scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    // The preview card is pinned above the scroll view so the live previews
+    // stay visible while adjusting the parameter sliders below.
+    self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.scrollView.alwaysBounceVertical = YES;
     [self.view addSubview:self.scrollView];
 
     __weak typeof(self) weakSelf = self;
-    CGFloat y = 12.0;
 
     // Status + master switch
     CGFloat statusH = 86.0;
@@ -81,40 +88,67 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
         [weakSelf.enableSwitch addTarget:weakSelf action:@selector(ss16_switchChanged:) forControlEvents:UIControlEventValueChanged];
         [card addSubview:weakSelf.enableSwitch];
     }];
-    [self ss16_placeCard:statusCard atY:&y height:statusH];
-
-    // Live preview — phone-shaped portrait frame matching the real screen ratio
-    CGFloat previewW = MIN(CGRectGetWidth(self.scrollView.bounds) - 64.0, 230.0);
+    // Live previews — Lock and Home shown side by side, independent layers
+    // and independent parameters. Drag either preview to move its foreground.
+    // Compact size leaves room for the parameter sliders below the pinned card.
+    CGFloat previewGap = 10.0;
+    CGFloat previewW = 122.0;
     CGFloat previewH = round(previewW * (932.0 / 430.0));
-    CGFloat previewCardH = 46.0 + previewH + 16.0 + 40.0 + 14.0;
-    UIView *previewCard = [self ss16_cardWithTitle:@"实时预览" height:previewCardH content:^(UIView *card, CGFloat top) {
+    CGFloat previewLabelH = 20.0;
+    CGFloat previewBtnH = 34.0;
+    CGFloat previewCardH = 46.0 + previewLabelH + 4.0 + previewH + 8.0 + previewBtnH + 12.0;
+    UIView *previewCard = [self ss16_cardWithTitle:@"实时预览"
+                                          subtitle:@"拖动预览可移动前景"
+                                            height:previewCardH
+                                           content:^(UIView *card, CGFloat top) {
         CGFloat cw = CGRectGetWidth(card.bounds);
-        weakSelf.previewSubtitle = [[UILabel alloc] initWithFrame:CGRectMake(16, 16, cw - 32, 20)];
-        weakSelf.previewSubtitle.font = [UIFont systemFontOfSize:12];
-        weakSelf.previewSubtitle.textColor = [UIColor secondaryLabelColor];
-        weakSelf.previewSubtitle.textAlignment = NSTextAlignmentRight;
-        weakSelf.previewSubtitle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-        [card addSubview:weakSelf.previewSubtitle];
+        CGFloat x0 = round((cw - (previewW * 2.0 + previewGap)) / 2.0);
+        CGFloat x1 = x0 + previewW + previewGap;
+        NSArray<NSString *> *titles = @[@"锁屏界面", @"桌面界面"];
+        for (NSInteger i = 0; i < 2; i++) {
+            UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(i == 0 ? x0 : x1, top, previewW, previewLabelH)];
+            lab.text = titles[i];
+            lab.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+            lab.textColor = [UIColor secondaryLabelColor];
+            lab.textAlignment = NSTextAlignmentCenter;
+            [card addSubview:lab];
+        }
 
-        weakSelf.previewView = [[SS16ParallaxView alloc] initWithFrame:CGRectMake((cw - previewW) / 2.0, top, previewW, previewH)];
-        weakSelf.previewView.previewMode = YES;
-        weakSelf.previewView.useDraftLayers = YES;
-        weakSelf.previewView.sceneTarget = SS16Preferences.sharedInstance.activeEditScene;
-        weakSelf.previewView.layer.cornerRadius = 18;
-        weakSelf.previewView.layer.borderWidth = 1.0;
-        weakSelf.previewView.layer.borderColor = [UIColor separatorColor].CGColor;
-        weakSelf.previewView.layer.masksToBounds = YES;
-        weakSelf.previewView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-        [card addSubview:weakSelf.previewView];
+        SS16ParallaxView *lockView = [weakSelf ss16_makePreviewView];
+        lockView.sceneTarget = SS16SceneTargetLock;
+        lockView.frame = CGRectMake(x0, top + previewLabelH + 4.0, previewW, previewH);
+        [weakSelf ss16_attachDragToPreview:lockView];
+        [card addSubview:lockView];
+        weakSelf.lockPreviewView = lockView;
 
-        UIButton *btn = [weakSelf ss16_button:@"全屏预览（点击画面关闭）"
-                                        style:SS16ButtonStyleSecondary
-                                       action:@selector(ss16_fullscreenPreview)];
-        btn.frame = CGRectMake(16, top + previewH + 16, cw - 32, 40);
-        btn.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        [card addSubview:btn];
+        SS16ParallaxView *homeView = [weakSelf ss16_makePreviewView];
+        homeView.sceneTarget = SS16SceneTargetHome;
+        homeView.frame = CGRectMake(x1, top + previewLabelH + 4.0, previewW, previewH);
+        [weakSelf ss16_attachDragToPreview:homeView];
+        [card addSubview:homeView];
+        weakSelf.homePreviewView = homeView;
+
+        CGFloat btnY = top + previewLabelH + 4.0 + previewH + 8.0;
+        UIButton *lockFull = [weakSelf ss16_button:@"锁屏全屏"
+                                             style:SS16ButtonStyleSecondary
+                                            action:@selector(ss16_fullscreenLockPreview)];
+        lockFull.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        lockFull.frame = CGRectMake(x0, btnY, previewW, previewBtnH);
+        [card addSubview:lockFull];
+
+        UIButton *homeFull = [weakSelf ss16_button:@"桌面全屏"
+                                             style:SS16ButtonStyleSecondary
+                                            action:@selector(ss16_fullscreenHomePreview)];
+        homeFull.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        homeFull.frame = CGRectMake(x1, btnY, previewW, previewBtnH);
+        [card addSubview:homeFull];
     }];
-    [self ss16_placeCard:previewCard atY:&y height:previewCardH];
+    // Pin the preview card outside the scroll view (above it).
+    [previewCard removeFromSuperview];
+    [self.elements removeObject:previewCard];
+    [self.view addSubview:previewCard];
+    self.pinnedPreviewCard = previewCard;
+    self.pinnedPreviewHeight = previewCardH;
 
     // Layer image selection (independent sets for Lock / Home)
     CGFloat pickH = 304.0;
@@ -155,37 +189,88 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
         note.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:note];
     }];
-    [self ss16_placeCard:pickCard atY:&y height:pickH];
-
-    // Adjustable parameters
-    CGFloat paramsH = 302.0;
-    UIView *paramsCard = [self ss16_cardWithTitle:@"效果参数" height:paramsH content:^(UIView *card, CGFloat top) {
+    // Adjustable parameters — separate value sets for Lock and Home
+    CGFloat paramRowH = 62.0;
+    CGFloat paramsSegH = 34.0;
+    CGFloat paramsGap = 14.0;
+    CGFloat paramsRows = 8.0;
+    CGFloat paramsResetH = 38.0;
+    CGFloat paramsH = 46.0 + paramsSegH + paramsGap + paramsRows * paramRowH + 2.0 + paramsResetH + 14.0;
+    UIView *paramsCard = [self ss16_cardWithTitle:@"效果参数（锁屏 / 桌面互不影响）"
+                                           height:paramsH
+                                          content:^(UIView *card, CGFloat top) {
         SS16Preferences *prefs = SS16Preferences.sharedInstance;
-        [weakSelf ss16_addSliderTag:1 title:@"视差强度" min:0 max:35 value:prefs.parallaxStrength format:@"%.0f" inCard:card y:top];
-        [weakSelf ss16_addSliderTag:2 title:@"平滑系数" min:0.05 max:1.0 value:prefs.smoothing format:@"%.2f" inCard:card y:top + 62];
-        [weakSelf ss16_addSliderTag:3 title:@"重合角" min:15 max:80 value:prefs.alignTiltDeg format:@"%.0f°" inCard:card y:top + 124];
-        [weakSelf ss16_addSliderTag:4 title:@"静止死区" min:0 max:0.15 value:prefs.deadZone format:@"%.2f" inCard:card y:top + 186];
-    }];
-    [self ss16_placeCard:paramsCard atY:&y height:paramsH];
+        SS16SceneTarget scene = prefs.activeEditScene;
+        CGFloat cw = CGRectGetWidth(card.bounds);
 
-    // Brief usage guide
-    CGFloat guideH = 360.0;
+        weakSelf.paramsSceneSegment = [[UISegmentedControl alloc] initWithItems:@[@"锁屏参数", @"桌面参数"]];
+        weakSelf.paramsSceneSegment.selectedSegmentIndex = scene;
+        weakSelf.paramsSceneSegment.frame = CGRectMake(16, top, cw - 32, paramsSegH);
+        weakSelf.paramsSceneSegment.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [weakSelf.paramsSceneSegment addTarget:weakSelf
+                                        action:@selector(ss16_paramsSceneChanged:)
+                              forControlEvents:UIControlEventValueChanged];
+        [card addSubview:weakSelf.paramsSceneSegment];
+
+        CGFloat rowTop = top + paramsSegH + paramsGap;
+        CGPoint offset = [prefs foregroundOffsetForScene:scene];
+        [weakSelf ss16_addSliderTag:1 title:@"视差强度" min:0 max:60
+                              value:[prefs parallaxStrengthForScene:scene] format:@"%.0f"
+                             inCard:card y:rowTop];
+        [weakSelf ss16_addSliderTag:2 title:@"平滑系数" min:0.05 max:1.0
+                              value:[prefs smoothingForScene:scene] format:@"%.2f"
+                             inCard:card y:rowTop + paramRowH];
+        [weakSelf ss16_addSliderTag:3 title:@"重合角" min:15 max:80
+                              value:[prefs alignTiltDegForScene:scene] format:@"%.0f°"
+                             inCard:card y:rowTop + paramRowH * 2.0];
+        [weakSelf ss16_addSliderTag:4 title:@"静止死区" min:0 max:0.15
+                              value:[prefs deadZoneForScene:scene] format:@"%.2f"
+                             inCard:card y:rowTop + paramRowH * 3.0];
+        [weakSelf ss16_addSliderTag:5 title:@"前景水平位置" min:-200 max:200
+                              value:offset.x format:@"%.0f"
+                             inCard:card y:rowTop + paramRowH * 4.0];
+        [weakSelf ss16_addSliderTag:6 title:@"前景垂直位置" min:-200 max:200
+                              value:offset.y format:@"%.0f"
+                             inCard:card y:rowTop + paramRowH * 5.0];
+        [weakSelf ss16_addSliderTag:7 title:@"前景大小" min:0.5 max:2.0
+                              value:[prefs foregroundScaleForScene:scene] format:@"%.0f%%"
+                             inCard:card y:rowTop + paramRowH * 6.0];
+        [weakSelf ss16_addSliderTag:8 title:@"背景大小" min:0.7 max:1.8
+                              value:[prefs backgroundScaleForScene:scene] format:@"%.0f%%"
+                             inCard:card y:rowTop + paramRowH * 7.0];
+
+        UIButton *resetPos = [weakSelf ss16_button:@"重置位置与大小（恢复默认）"
+                                              style:SS16ButtonStyleSecondary
+                                             action:@selector(ss16_resetForegroundPosition)];
+        resetPos.frame = CGRectMake(16, rowTop + paramsRows * paramRowH + 2.0, cw - 32, paramsResetH);
+        resetPos.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [card addSubview:resetPos];
+    }];
+    // Brief usage guide — height is measured from the text so longer notes are never clipped.
+    NSString *guide = @"1. 在「分层图片」顶部切换「锁屏图层 / 桌面图层」，两套前景与背景完全独立，可分别设置不同图片；哪一套有图层，锁屏或桌面就自动启用对应视差。\n"
+                      @"2. 可以只点「选择背景图」设置纯背景（无需前景），也可以先选前景图（透明 PNG 优先）再选背景图合成双层；已有前景时点「清除前景图（只用背景）」即可改回纯背景。\n"
+                      @"3. 实时预览左右并排分别显示锁屏界面与桌面界面，选图只更新预览；确认后点「立即应用」才生效，桌面图标与操作不受影响。\n"
+                      @"4. 「效果参数」可选「锁屏参数 / 桌面参数」分别调节：视差强度（最高 60）、平滑系数、重合角、静止死区，两边互不影响。\n"
+                      @"5. 调整前景位置：直接在对应预览画面上拖动前景，或用「前景水平位置 / 前景垂直位置」滑杆微调。前景与背景的大小也可分别用「前景大小」「背景大小」滑杆缩放；点「重置位置与大小」可恢复默认，锁屏与桌面分别保存。\n"
+                      @"6. 格式要求：背景支持 JPEG / PNG / HEIC / TIFF；前景请使用带透明通道的 PNG（RGBA），不透明图片会自动尝试抠出主体（仅适合人物等单一主体，复杂背景效果有限）。\n"
+                      @"7. 质量要求：前景与背景请使用相同的竖屏画布尺寸与比例（推荐长边 2048 像素左右；低于 1080 像素会发虚，超过 2048 像素会自动缩小）。主体尽量居中、四周留出余量；背景会按屏幕比例裁切铺满，重要内容不要贴近边缘。\n"
+                      @"8. 前景边缘：透明区域请保持干净，避免白边、半透明杂色和锯齿；主体要完整、不透明，不要与背景图内容重叠错位。抠图不干净时建议先用修图软件导出透明 PNG。\n"
+                      @"9. 追求跟手调高「平滑系数」，想更稳重调低「视差强度」或调大「静止死区」；在「重合角」附近前景与背景正好对齐。\n"
+                      @"10. 卸载插件会自动还原系统壁纸，也可随时用下方按钮手动还原（会清除两套分层、待应用草稿与前景位置设置）。";
+    CGFloat guideW = [UIScreen mainScreen].bounds.size.width - 64.0;
+    CGRect guideRect = [guide boundingRectWithSize:CGSizeMake(guideW, CGFLOAT_MAX)
+                                           options:NSStringDrawingUsesLineFragmentOrigin
+                                        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:13]}
+                                           context:nil];
+    CGFloat guideTextH = ceil(CGRectGetHeight(guideRect));
+    CGFloat guideH = 46.0 + guideTextH + 16.0;
     UIView *guideCard = [self ss16_cardWithTitle:@"使用说明" height:guideH content:^(UIView *card, CGFloat top) {
-        NSString *guide = @"1. 在「分层图片」顶部切换「锁屏图层 / 桌面图层」，两套前景与背景完全独立，可分别设置不同的图片；哪一套有图层，锁屏或桌面就自动启用对应视差。\n"
-                          @"2. 可以只点「选择背景图」设置纯背景（无需前景），也可以先选前景图（透明 PNG 优先）再选背景图合成双层；已有前景时点「清除前景图（只用背景）」即可改回纯背景。\n"
-                          @"3. 选图只更新上方预览，不会立刻改变壁纸，确认后点「立即应用」才生效；桌面图标与操作不受影响。\n"
-                          @"4. 两张图建议同为竖屏且尺寸一致，前景透明底原样使用，不会额外改动边缘。\n"
-                          @"5. 锁屏或桌面倾斜手机查看视差；在「重合角」附近前景与背景正好对齐，可调该滑块校准。\n"
-                          @"6. 追求跟手调高「平滑系数」，想更稳重调低「视差强度」或调大「静止死区」。\n"
-                          @"7. 卸载插件会自动还原系统壁纸，也可随时用下方按钮手动还原（会清除两套分层与待应用草稿）。";
         UILabel *label = [weakSelf ss16_hintLabel:guide];
         label.font = [UIFont systemFontOfSize:13];
-        label.frame = CGRectMake(16, top, CGRectGetWidth(card.bounds) - 32, 310);
+        label.frame = CGRectMake(16, top, CGRectGetWidth(card.bounds) - 32, guideH - top - 12);
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:label];
     }];
-    [self ss16_placeCard:guideCard atY:&y height:guideH];
-
     // Apply / restore
     CGFloat actionH = 118.0;
     UIView *actionCard = [self ss16_cardWithTitle:nil height:actionH content:^(UIView *card, CGFloat top) {
@@ -204,6 +289,14 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
         restore.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [card addSubview:restore];
     }];
+    // Place the scrolling cards: the parameter card comes first, directly
+    // under the pinned previews, so sliders are as close to the previews as
+    // possible while remaining visible together.
+    CGFloat y = 8.0;
+    [self ss16_placeCard:paramsCard atY:&y height:paramsH];
+    [self ss16_placeCard:statusCard atY:&y height:statusH];
+    [self ss16_placeCard:pickCard atY:&y height:pickH];
+    [self ss16_placeCard:guideCard atY:&y height:guideH];
     [self ss16_placeCard:actionCard atY:&y height:actionH];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -215,22 +308,101 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    CGFloat w = CGRectGetWidth(self.view.bounds);
+    CGFloat h = CGRectGetHeight(self.view.bounds);
+    CGFloat safeTop = self.view.safeAreaInsets.top;
+    CGFloat cardY = safeTop + 4.0;
+    CGFloat cardH = self.pinnedPreviewHeight;
+    if (self.pinnedPreviewCard) {
+        self.pinnedPreviewCard.frame = CGRectMake(16, cardY, w - 32.0, cardH);
+    }
+    CGFloat scrollY = cardY + cardH + 8.0;
+    self.scrollView.frame = CGRectMake(0, scrollY, w, MAX(0.0, h - scrollY));
     CGFloat bottom = 0.0;
     for (UIView *card in self.elements) {
         bottom = MAX(bottom, CGRectGetMaxY(card.frame));
     }
-    self.scrollView.contentSize = CGSizeMake(CGRectGetWidth(self.scrollView.bounds), bottom + 24.0);
+    self.scrollView.contentSize = CGSizeMake(w, bottom + 24.0 + self.view.safeAreaInsets.bottom);
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    [self.previewView reloadLayers];
-    [self.previewView startMotion];
+    [self ss16_reloadPreviews];
+    [self ss16_startPreviewsIfNeeded];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
-    [self.previewView stopMotion];
+    [self ss16_stopPreviews];
     [super viewWillDisappear:animated];
+}
+
+#pragma mark - Preview helpers
+
+- (SS16ParallaxView *)ss16_makePreviewView {
+    SS16ParallaxView *view = [[SS16ParallaxView alloc] initWithFrame:CGRectZero];
+    view.previewMode = YES;
+    view.useDraftLayers = YES;
+    // Parallax views ignore touches by default (live overlays must not block
+    // gestures); previews accept a pan gesture to move the foreground.
+    view.userInteractionEnabled = YES;
+    view.layer.cornerRadius = 14;
+    view.layer.borderWidth = 1.0;
+    view.layer.borderColor = [UIColor separatorColor].CGColor;
+    view.layer.masksToBounds = YES;
+    return view;
+}
+
+- (void)ss16_attachDragToPreview:(SS16ParallaxView *)view {
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                         action:@selector(ss16_previewPanned:)];
+    [view addGestureRecognizer:pan];
+}
+
+- (SS16ParallaxView *)ss16_previewViewForScene:(SS16SceneTarget)scene {
+    return scene == SS16SceneTargetHome ? self.homePreviewView : self.lockPreviewView;
+}
+
+- (void)ss16_reloadPreviews {
+    [self.lockPreviewView refreshFromPreferences];
+    [self.homePreviewView refreshFromPreferences];
+}
+
+- (void)ss16_startPreviewsIfNeeded {
+    [self.lockPreviewView startMotion];
+    [self.homePreviewView startMotion];
+}
+
+- (void)ss16_stopPreviews {
+    [self.lockPreviewView stopMotion];
+    [self.homePreviewView stopMotion];
+}
+
+- (void)ss16_previewPanned:(UIPanGestureRecognizer *)pan {
+    SS16ParallaxView *view = (SS16ParallaxView *)pan.view;
+    if (![view isKindOfClass:[SS16ParallaxView class]]) return;
+    SS16SceneTarget scene = view.sceneTarget;
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        if (prefs.activeEditScene != scene) {
+            [self ss16_setActiveScene:scene clearManual:NO];
+        }
+        self.dragStartOffset = [prefs foregroundOffsetForScene:scene];
+    }
+    // Translation is in preview points; convert to reference points measured
+    // on a 430pt-wide screen (the same unit used by the position sliders).
+    CGFloat factor = 430.0 / MAX(1.0, CGRectGetWidth(view.bounds));
+    CGPoint translation = [pan translationInView:view];
+    CGPoint offset = self.dragStartOffset;
+    offset.x += translation.x * factor;
+    offset.y += translation.y * factor;
+    [prefs setForegroundOffset:offset forScene:scene];
+    [self ss16_syncParamControls];
+    [view refreshParameters];
+    if (pan.state == UIGestureRecognizerStateEnded ||
+        pan.state == UIGestureRecognizerStateCancelled ||
+        pan.state == UIGestureRecognizerStateFailed) {
+        [prefs save];
+    }
 }
 
 - (void)dealloc {
@@ -331,7 +503,7 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     titleLabel.frame = CGRectMake(16, y, 160, 22);
     [card addSubview:titleLabel];
 
-    UILabel *valueLabel = [self ss16_label:[NSString stringWithFormat:format, value]];
+    UILabel *valueLabel = [self ss16_label:[self ss16_textForTag:tag value:value]];
     valueLabel.frame = CGRectMake(cw - 86, y, 70, 22);
     valueLabel.textAlignment = NSTextAlignmentRight;
     valueLabel.textColor = [UIColor secondaryLabelColor];
@@ -347,6 +519,7 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     slider.value = value;
     slider.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [slider addTarget:self action:@selector(ss16_sliderChanged:) forControlEvents:UIControlEventValueChanged];
+    self.sliders[@(tag)] = slider;
     [card addSubview:slider];
 }
 
@@ -355,12 +528,7 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 - (void)ss16_prefsChanged {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
     self.enableSwitch.on = prefs.enabled;
-    if (self.sceneSegment.selectedSegmentIndex != prefs.activeEditScene) {
-        self.sceneSegment.selectedSegmentIndex = prefs.activeEditScene;
-    }
-    self.previewSubtitle.text = [NSString stringWithFormat:@"预览%@ · 倾斜手机查看视差",
-                                 [SS16Preferences sceneDisplayName:prefs.activeEditScene]];
-    self.previewView.sceneTarget = prefs.activeEditScene;
+    [self ss16_syncParamControls];
 
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     BOOL anyActive = NO;
@@ -397,16 +565,64 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
                                      : (anyActive ? [UIColor systemGreenColor] : [UIColor systemOrangeColor]);
     [self.applyButton setTitle:(hasDraft ? @"立即应用（含未应用更改）" : @"立即应用")
                       forState:UIControlStateNormal];
-    [self.previewView reloadLayers];
+    [self ss16_reloadPreviews];
+}
+
+- (NSString *)ss16_textForTag:(NSInteger)tag value:(CGFloat)value {
+    if (tag == 3) return [NSString stringWithFormat:@"%.0f°", value];
+    if (tag == 7 || tag == 8) return [NSString stringWithFormat:@"%.0f%%", value * 100.0];
+    if (tag == 1 || tag == 5 || tag == 6) return [NSString stringWithFormat:@"%.0f", value];
+    return [NSString stringWithFormat:@"%.2f", value];
+}
+
+// Reflects the active scene's parameters in both segment controls and all
+// sliders / value labels (Lock and Home keep separate stored values).
+- (void)ss16_syncParamControls {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    SS16SceneTarget scene = prefs.activeEditScene;
+    if (self.sceneSegment.selectedSegmentIndex != scene) {
+        self.sceneSegment.selectedSegmentIndex = scene;
+    }
+    if (self.paramsSceneSegment.selectedSegmentIndex != scene) {
+        self.paramsSceneSegment.selectedSegmentIndex = scene;
+    }
+    CGPoint offset = [prefs foregroundOffsetForScene:scene];
+    NSArray<NSNumber *> *values = @[
+        @([prefs parallaxStrengthForScene:scene]),
+        @([prefs smoothingForScene:scene]),
+        @([prefs alignTiltDegForScene:scene]),
+        @([prefs deadZoneForScene:scene]),
+        @(offset.x),
+        @(offset.y),
+        @([prefs foregroundScaleForScene:scene]),
+        @([prefs backgroundScaleForScene:scene])
+    ];
+    for (NSInteger i = 0; i < (NSInteger)values.count; i++) {
+        NSInteger tag = i + 1;
+        UISlider *slider = self.sliders[@(tag)];
+        if (!slider) continue;
+        slider.value = (float)values[i].doubleValue;
+        self.valueLabels[@(tag)].text = [self ss16_textForTag:tag value:slider.value];
+    }
+}
+
+- (void)ss16_setActiveScene:(SS16SceneTarget)scene clearManual:(BOOL)clearManual {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    prefs.activeEditScene = scene;
+    if (clearManual) {
+        self.manualForeground = nil;
+        self.manualBackground = nil;
+    }
+    [prefs saveWithoutApplying];
+    [self ss16_syncParamControls];
 }
 
 - (void)ss16_sceneChanged:(UISegmentedControl *)sender {
-    SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    prefs.activeEditScene = (SS16SceneTarget)sender.selectedSegmentIndex;
-    self.manualForeground = nil;
-    self.manualBackground = nil;
-    [prefs saveWithoutApplying];
-    [self ss16_prefsChanged];
+    [self ss16_setActiveScene:(SS16SceneTarget)sender.selectedSegmentIndex clearManual:YES];
+}
+
+- (void)ss16_paramsSceneChanged:(UISegmentedControl *)sender {
+    [self ss16_setActiveScene:(SS16SceneTarget)sender.selectedSegmentIndex clearManual:YES];
 }
 
 // Loads a layer that already exists for a scene: draft first, then applied.
@@ -433,8 +649,8 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
                                                    draft:YES
                                               completion:^(BOOL success, NSString *message) {
             [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功，点「立即应用」后生效" : @"合成失败")];
-            [weakSelf.previewView reloadLayers];
-            if (success) [weakSelf.previewView startMotion];
+            [weakSelf ss16_reloadPreviews];
+            if (success) [weakSelf ss16_startPreviewsIfNeeded];
         }];
     } else {
         [self ss16_updateStatus:[NSString stringWithFormat:@"正在生成%@纯背景草稿…", sceneName]];
@@ -443,8 +659,8 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
                                              draft:YES
                                         completion:^(BOOL success, NSString *message) {
             [weakSelf ss16_updateStatus:message ?: (success ? @"合成成功，点「立即应用」后生效" : @"合成失败")];
-            [weakSelf.previewView reloadLayers];
-            if (success) [weakSelf.previewView startMotion];
+            [weakSelf ss16_reloadPreviews];
+            if (success) [weakSelf ss16_startPreviewsIfNeeded];
         }];
     }
 }
@@ -457,16 +673,45 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 
 - (void)ss16_sliderChanged:(UISlider *)slider {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    NSString *format = (slider.tag == 1) ? @"%.0f" : ((slider.tag == 3) ? @"%.0f°" : @"%.2f");
-    self.valueLabels[@(slider.tag)].text = [NSString stringWithFormat:format, slider.value];
-    switch (slider.tag) {
-        case 1: prefs.parallaxStrength = slider.value; break;
-        case 2: prefs.smoothing = slider.value; break;
-        case 3: prefs.alignTiltDeg = slider.value; break;
-        case 4: prefs.deadZone = slider.value; break;
+    SS16SceneTarget scene = prefs.activeEditScene;
+    NSInteger tag = slider.tag;
+    self.valueLabels[@(tag)].text = [self ss16_textForTag:tag value:slider.value];
+    switch (tag) {
+        case 1: [prefs setParallaxStrength:slider.value forScene:scene]; break;
+        case 2: [prefs setSmoothing:slider.value forScene:scene]; break;
+        case 3: [prefs setAlignTiltDeg:slider.value forScene:scene]; break;
+        case 4: [prefs setDeadZone:slider.value forScene:scene]; break;
+        case 5: {
+            CGPoint offset = [prefs foregroundOffsetForScene:scene];
+            offset.x = slider.value;
+            [prefs setForegroundOffset:offset forScene:scene];
+            break;
+        }
+        case 6: {
+            CGPoint offset = [prefs foregroundOffsetForScene:scene];
+            offset.y = slider.value;
+            [prefs setForegroundOffset:offset forScene:scene];
+            break;
+        }
+        case 7: [prefs setForegroundScale:slider.value forScene:scene]; break;
+        case 8: [prefs setBackgroundScale:slider.value forScene:scene]; break;
         default: break;
     }
     [prefs save];
+    // Apply immediately on the matching scene preview (the other scene's
+    // parameters and preview stay untouched).
+    [[self ss16_previewViewForScene:scene] refreshParameters];
+}
+
+- (void)ss16_resetForegroundPosition {
+    SS16Preferences *prefs = SS16Preferences.sharedInstance;
+    SS16SceneTarget scene = prefs.activeEditScene;
+    [prefs setForegroundOffset:CGPointZero forScene:scene];
+    [prefs setForegroundScale:1.0 forScene:scene];
+    [prefs setBackgroundScale:1.0 forScene:scene];
+    [prefs save];
+    [self ss16_syncParamControls];
+    [[self ss16_previewViewForScene:scene] refreshParameters];
 }
 
 - (void)ss16_pickPhoto {
@@ -577,9 +822,9 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     [SS16DepthProcessor generateLayersFromImage:self.sourceImage
                                      completion:^(BOOL success, NSString *message) {
         [weakSelf ss16_updateStatus:message ?: (success ? @"生成成功" : @"生成失败")];
-        [weakSelf.previewView reloadLayers];
+        [weakSelf ss16_reloadPreviews];
         if (success) {
-            [weakSelf.previewView startMotion];
+            [weakSelf ss16_startPreviewsIfNeeded];
         }
     }];
 }
@@ -628,8 +873,8 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
             ? [NSString stringWithFormat:@"已清除%@前景图，改为仅背景草稿；点「立即应用」后生效",
                [SS16Preferences sceneDisplayName:scene]]
             : (message ?: @"清除前景图失败")];
-        [weakSelf.previewView reloadLayers];
-        if (success) [weakSelf.previewView startMotion];
+        [weakSelf ss16_reloadPreviews];
+        if (success) [weakSelf ss16_startPreviewsIfNeeded];
     }];
 }
 
@@ -653,20 +898,28 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
     [self presentViewController:picker animated:YES completion:nil];
 }
 
-- (void)ss16_fullscreenPreview {
+- (void)ss16_fullscreenLockPreview {
+    [self ss16_openFullscreenPreviewForScene:SS16SceneTargetLock];
+}
+
+- (void)ss16_fullscreenHomePreview {
+    [self ss16_openFullscreenPreviewForScene:SS16SceneTargetHome];
+}
+
+- (void)ss16_openFullscreenPreviewForScene:(SS16SceneTarget)scene {
     SS16Preferences *prefs = SS16Preferences.sharedInstance;
-    if (![prefs hasValidLayersForScene:prefs.activeEditScene] &&
-        ![prefs hasDraftLayersForScene:prefs.activeEditScene]) {
-        [self ss16_showMessage:@"还没有生成分层壁纸，请先完成选图与分层"];
+    if (![prefs hasValidLayersForScene:scene] && ![prefs hasDraftLayersForScene:scene]) {
+        [self ss16_showMessage:[NSString stringWithFormat:@"%@还没有分层壁纸，请先完成选图与分层",
+                               [SS16Preferences sceneDisplayName:scene]]];
         return;
     }
-    [self.previewView stopMotion];
+    [self ss16_stopPreviews];
     UIViewController *vc = [[UIViewController alloc] init];
     vc.modalPresentationStyle = UIModalPresentationFullScreen;
     SS16ParallaxView *full = [[SS16ParallaxView alloc] initWithFrame:vc.view.bounds];
     full.previewMode = YES;
     full.useDraftLayers = YES;
-    full.sceneTarget = prefs.activeEditScene;
+    full.sceneTarget = scene;
     full.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [vc.view addSubview:full];
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
@@ -682,7 +935,11 @@ typedef NS_ENUM(NSInteger, SS16ButtonStyle) {
 - (void)ss16_closeFullscreenPreview {
     [self.fullscreenPreviewView stopMotion];
     self.fullscreenPreviewView = nil;
-    [self dismissViewControllerAnimated:YES completion:nil];
+    __weak typeof(self) weakSelf = self;
+    [self dismissViewControllerAnimated:YES completion:^{
+        [weakSelf ss16_reloadPreviews];
+        [weakSelf ss16_startPreviewsIfNeeded];
+    }];
 }
 
 - (void)ss16_apply {
@@ -935,7 +1192,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
                                      foregroundPNG:image
                                          completion:^(BOOL success, NSString *message) {
             [weakSelf ss16_updateStatus:message ?: (success ? @"生成成功" : @"生成失败")];
-            [weakSelf.previewView reloadLayers];
+            [weakSelf ss16_reloadPreviews];
         }];
     } else if (self.pendingType == SS16PendingAssetTypeDepth) {
         self.pendingDepth = image;
@@ -949,7 +1206,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
                                          depthImage:image
                                          completion:^(BOOL success, NSString *message) {
             [weakSelf ss16_updateStatus:message ?: (success ? @"生成成功" : @"生成失败")];
-            [weakSelf.previewView reloadLayers];
+            [weakSelf ss16_reloadPreviews];
         }];
     }
 }
@@ -963,7 +1220,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 }
 
 - (void)ss16_showMessage:(NSString *)text {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"SpatialScene16"
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"空间壁纸"
                                                                    message:text
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
